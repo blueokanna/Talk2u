@@ -28,6 +28,20 @@ class UiPreferences extends ChangeNotifier {
   /// lifecycle and ignores this flag; turning it off leaves the manual speaker
   /// button untouched.
   bool autoReadReplies = true;
+  bool voiceInterruptions = false;
+  String defaultAvatar = '';
+
+  Future<void> setDefaultAvatar(String path) async {
+    defaultAvatar = path;
+    notifyListeners();
+    await _write();
+  }
+
+  Future<void> setVoiceInterruptions(bool value) async {
+    voiceInterruptions = value;
+    notifyListeners();
+    await _write();
+  }
 
   Locale? get locale => switch (language) {
     AppLanguage.system => null,
@@ -90,6 +104,8 @@ class UiPreferences extends ChangeNotifier {
         orElse: () => AppLanguage.system,
       );
       autoReadReplies = value['autoReadReplies'] as bool? ?? true;
+      voiceInterruptions = value['voiceInterruptions'] == true;
+      defaultAvatar = value['defaultAvatar'] as String? ?? '';
     } on Object {
       themeMode = ThemeMode.system;
       colorTheme = AppColorTheme.teal;
@@ -98,7 +114,15 @@ class UiPreferences extends ChangeNotifier {
     }
   }
 
-  Future<void> _write() async {
+  Future<void> _writes = Future.value();
+
+  Future<void> _write() {
+    final next = _writes.then((_) => _persist());
+    _writes = next.catchError((Object _) {});
+    return next;
+  }
+
+  Future<void> _persist() async {
     await _file.parent.create(recursive: true);
     await _file.writeAsString(
       jsonEncode({
@@ -107,6 +131,8 @@ class UiPreferences extends ChangeNotifier {
         'colorTheme': colorTheme.name,
         'language': language.name,
         'autoReadReplies': autoReadReplies,
+        'voiceInterruptions': voiceInterruptions,
+        'defaultAvatar': defaultAvatar,
       }),
       flush: true,
     );

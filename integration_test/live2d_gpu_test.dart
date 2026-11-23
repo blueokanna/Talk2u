@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:talk2u/l10n/generated/app_localizations.dart';
 import 'package:talk2u/src/services/moss_tts_service.dart';
 import 'package:talk2u/src/widgets/live2d_avatar.dart';
 
@@ -15,17 +16,18 @@ void main() {
   ) async {
     await tester.pumpWidget(
       const MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
-          body: Live2dAvatar(
-            modelPath:
-                'file:///android_asset/flutter_assets/model/Live2d/mao/runtime/'
-                'mao_pro.model3.json',
-          ),
+          body: Live2dAvatar(modelPath: Live2dModelPaths.bundledMao),
         ),
       ),
     );
 
-    final diagnosticsButton = find.byTooltip('Live2D 运行诊断');
+    final strings = AppLocalizations.of(
+      tester.element(find.byType(Live2dAvatar)),
+    );
+    final diagnosticsButton = find.byTooltip(strings.live2dDiagnosticsTooltip);
     for (var second = 0; second < 45; second++) {
       await tester.pump(const Duration(seconds: 1));
       if (diagnosticsButton.evaluate().isNotEmpty) break;
@@ -39,9 +41,9 @@ void main() {
     await tester.tap(diagnosticsButton);
     for (var attempt = 0; attempt < 10; attempt++) {
       await tester.pump(const Duration(milliseconds: 500));
-      if (find.text('Live2D 运行诊断').evaluate().isNotEmpty) break;
+      if (find.text(strings.live2dDiagnostics).evaluate().isNotEmpty) break;
     }
-    expect(find.text('Live2D 运行诊断'), findsOneWidget);
+    expect(find.text(strings.live2dDiagnostics), findsOneWidget);
 
     final values = tester
         .widgetList<SelectableText>(find.byType(SelectableText))

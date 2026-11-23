@@ -174,6 +174,25 @@ void main() {
     expect((await service.start()).status, 'unsupported');
   });
 
+  test(
+    'a disconnected event stream releases the camera and can be reopened',
+    () async {
+      for (final event in [
+        codec.encodeErrorEnvelope(code: 'camera_lost'),
+        null,
+      ]) {
+        await service.start();
+        await messenger.handlePlatformMessage(eventName, event, (_) {});
+        await Future<void>.delayed(Duration.zero);
+        expect(service.latest.status, event == null ? 'stopped' : 'error');
+        expect(calls.last, 'stop');
+      }
+      await service.start();
+      await emit({'status': 'observing', 'faceCount': 1});
+      expect(service.latest.faceDetected, isTrue);
+    },
+  );
+
   test('non Android platform never invokes native camera', () async {
     final unsupported = CameraObservationService(platformSupported: false);
     expect((await unsupported.start()).status, 'unsupported');

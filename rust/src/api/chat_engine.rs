@@ -300,12 +300,11 @@ impl ChatEngine {
                     outcome.truncated = next.truncated;
                 }
                 Ok(_) => break,
-                Err(error) => {
-                    // The first reply is still valid. Keep it instead of
-                    // discarding a long answer because a continuation failed.
-                    eprintln!("[Talk2U] truncated reply continuation failed: {error}");
-                    break;
-                }
+                // Continuation deltas have already reached the consumer. A
+                // failed continuation must fail the turn as well; committing
+                // only the original prefix would disagree with the visible
+                // reply and falsely signal successful completion.
+                Err(error) => return Err(error),
             }
         }
         Ok((content, thinking))
@@ -1113,6 +1112,20 @@ impl ChatEngine {
             request.user_content,
             &memory_summaries,
         );
+
+        let previous = self
+            .conversation_store
+            .character_memories(request.conversation_id, request.user_content);
+        if !previous.is_empty() {
+            let quotes: Vec<_> = previous.iter().map(|item| &item.summary).collect();
+            Self::insert_before_last_user(
+                &mut enhanced_messages,
+                Self::system_message(format!(
+                    "Quoted earlier user statements to this character (historical context): {}",
+                    serde_json::json!(quotes)
+                )),
+            );
+        }
 
         Self::insert_before_last_user(
             &mut enhanced_messages,
@@ -2242,6 +2255,49 @@ mod tests {
             timestamp: crate::api::clock::now_millis(),
             message_type: MessageType::Say,
         }
+    }
+
+    #[tokio::test]
+    async fn failed_continuation_cannot_turn_into_successful_prefix() {
+        let (provider, release, server) = super::super::streaming_handler::tests::provider_stream(
+            concat!(
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"visible continuation\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"error\":{\"message\":\"continuation failed\"}}\n\n"
+            ),
+        );
+        let engine = ChatEngine::new(provider, "test".into(), "unused");
+        let events = std::cell::RefCell::new(Vec::new());
+        let emit = |event| events.borrow_mut().push(event);
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            engine.finish_complete_reply(
+                "test",
+                &[],
+                SamplingProfile::default(),
+                super::super::streaming_handler::StreamOutcome {
+                    content: "original prefix".into(),
+                    thinking: String::new(),
+                    truncated: true,
+                },
+                &emit,
+            ),
+        )
+        .await;
+        let _ = release.send(());
+        server.join().unwrap();
+        assert!(
+            result.unwrap().is_err(),
+            "partial continuation must prevent reply commit"
+        );
+        assert!(events.borrow().iter().any(
+            |e| matches!(e, ChatStreamEvent::ContentDelta(text) if text == "visible continuation")
+        ));
+        assert!(
+            !events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, ChatStreamEvent::Done))
+        );
     }
 
     #[test]

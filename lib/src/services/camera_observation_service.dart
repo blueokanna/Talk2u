@@ -7,10 +7,17 @@ import 'package:flutter/services.dart';
 /// Coordinates range from 0 (left/top) to 1 (right/bottom).
 @immutable
 class CameraFacePosition {
-  const CameraFacePosition({required this.centerX, required this.centerY});
+  const CameraFacePosition({
+    required this.centerX,
+    required this.centerY,
+    this.area,
+    this.smile,
+  });
 
   final double centerX;
   final double centerY;
+  final double? area;
+  final double? smile;
 
   static CameraFacePosition? _parse(Object? value) {
     if (value is! Map) return null;
@@ -20,9 +27,16 @@ class CameraFacePosition {
     return CameraFacePosition(
       centerX: x.toDouble().clamp(0.0, 1.0),
       centerY: y.toDouble().clamp(0.0, 1.0),
+      area: _unit(value['area']),
+      smile: _unit(value['smile']),
     );
   }
 }
+
+double? _unit(Object? value) =>
+    value is num && value.isFinite && value >= 0 && value <= 1
+    ? value.toDouble()
+    : null;
 
 /// Hardware face detection is fallible: photographs and screens can trigger it.
 /// This data never establishes identity, a real person, or liveness.
@@ -33,6 +47,7 @@ class CameraObservationState {
     this.reason,
     this.faceCount = 0,
     this.primaryFace,
+    this.luma,
     this.timestampMillis = 0,
     this.sequence = 0,
   });
@@ -41,6 +56,7 @@ class CameraObservationState {
   final String? reason;
   final int faceCount;
   final CameraFacePosition? primaryFace;
+  final double? luma;
 
   /// Android elapsed realtime, not a wall-clock timestamp.
   final int timestampMillis;
@@ -75,6 +91,7 @@ class CameraObservationState {
     final rawSequence = value['sequence'];
     return CameraObservationState(
       status: status,
+      luma: status == 'observing' ? _unit(value['luma']) : null,
       reason: value['reason']?.toString(),
       faceCount: status == 'observing' ? count : 0,
       primaryFace: status == 'observing' && count > 0
@@ -173,6 +190,7 @@ class CameraObservationService {
       },
       onError: (Object error) {
         if (_disposed) return;
+        _subscription = null;
         _acceptObservations = false;
         _publish(
           CameraObservationState(
@@ -181,6 +199,19 @@ class CameraObservationService {
           ),
         );
         // A detached/broken event stream must not leave a camera running.
+        unawaited(_stopNativeQuietly());
+      },
+      cancelOnError: true,
+      onDone: () {
+        _subscription = null;
+        if (_disposed || !_acceptObservations) return;
+        _acceptObservations = false;
+        _publish(
+          const CameraObservationState(
+            status: 'stopped',
+            reason: 'listener_detached',
+          ),
+        );
         unawaited(_stopNativeQuietly());
       },
     );

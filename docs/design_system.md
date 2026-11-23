@@ -63,8 +63,9 @@ Flutter 3.47 没有导出命名 spring token，因此 App 只编码一条“空�
 共享轴内容切换（`FluidSwitcher`）：
 
 - 300 ms；
-- 入场位移 4%（垂直）/ 6%（水平），缩放 0.98 → 1；
-- 出场沿同轴反向淡出，并用 `IgnorePointer` 隔离；
+- 入场位移按组件自身尺寸计算 4%（垂直）/ 6%（水平），缩放 0.98 → 1，小组件不会按整屏尺寸飞移；
+- 出场沿同轴反向淡出，并用 `IgnorePointer`、`ExcludeFocus`、`ExcludeSemantics` 隔离点击、焦点和读屏；
+- 中途开启减弱动画或停用局部 `TickerMode` 时立即清除旧层，恢复后不重播旧转场；
 - 子组件必须带 key，否则不猜测身份、直接返回原 child；
 - 动画途中再次替换时用 generation 计数保护，旧 `whenComplete` 不会清掉新转场的 outgoing child。
 
@@ -72,7 +73,7 @@ Flutter 3.47 没有导出命名 spring token，因此 App 只编码一条“空�
 
 `lib/src/rendering/aurora_engine.dart` 与应用同生命周期：
 
-- 整个 App 只有一个 `Ticker`，相位通过 `AuroraClock`（`ChangeNotifier`）广播；
+- 整个 App 最多一个按需创建的 `Ticker`，相位通过 `AuroraClock`（`ChangeNotifier`）广播；实际绘制监听器首次连接才启动，最后一个移除即停表，仅查询 clock 不启动；
 - 通知上限 30 Hz：28 秒周期的漂移不需要 60 帧；
 - `AppMotionScope` 把 Ticker 与后台生命周期绑定；`disableAnimations` 时停表并停在 30% 相位的确定性画面；
 - 恢复前台时以当前相位重新起算，不会因为后台时长而跳帧。
@@ -84,6 +85,7 @@ Flutter 3.47 没有导出命名 spring token，因此 App 只编码一条“空�
 - 此后每帧只做一次 `drawImageRect` 平移 blit（8% 溢出边距，水平 ±1.5%、垂直 ±1.2% 漂移），不再构造 shader、不再重画全屏渐变；
 - 主题动画期间不会逐帧光栅化：签名变化只重置去抖计时器；
 - 旧 `ui.Image` 在下一帧后释放，避免正在绘制的图层引用已释放纹理；
+- 后台或局部 `TickerMode` 禁用时解除绘制监听、取消去抖任务并释放纹理，重新可见后重建；过期异步图像通过代次与签名校验丢弃；
 - 光栅化失败时保留渐变兜底，不把异常抛进 App 外壳。
 
 渲染层**挂在需要极光的路由内部**，而不是挂在 `Navigator` 之上。`ChatPage` 是 Live2D 平台视图（不透明），不需要极光；`SettingsPage`、`CharacterListPage`、`CharacterEditPage` 各自挂一个 `AuroraBackdrop`。这样一次只有一个可见极光在绘制，转场时入场页的极光是**不透明**的，不会让上一页的 Live2D 透出来。`ChatPage` 自身的 `Scaffold` 明确使用 `colorScheme.surface`，避免平台视图或 AppBar 后面落到窗口默认黑底。聊天路由失去 `isCurrent` 时，Live2D 子树同时进入 `Offstage` 与 `TickerMode(enabled: false)`，平台视图不再参与合成。
@@ -101,13 +103,17 @@ Live2D 的原生 clear color 也跟随 `colorScheme.surface`：创建时通过 `
 | `AnimatedCrossFade` 思考面板 | `Expansible`（M3 Expressive）+ `ThinkingSection` |
 | 手写 `InkWell + Container` 动作胶囊 | `ActionChip` |
 | `DropdownButtonFormField` + `DropdownMenuItem`（MD2 风格展开层） | `DropdownMenu`（M3）：`selectOnly: true`、`requestFocusOnTap: false`、`expandedInsets: EdgeInsets.zero`，菜单形状走 `AppShapes.overlay` |
-| `PopupMenuButton` 定制 shape | 主题 `popupMenuTheme`；新代码优先 `MenuAnchor` |
+| 角色管理、消息操作与模型安装菜单 | `MenuAnchor` 与 `MenuItemButton`。图标按钮通过 `ActionMenuButton` 提供本地化提示，消息气泡支持在长按和右键位置打开菜单 |
 | `ElevatedButton` / 自带阴影的旧按钮 | `FilledButton` / `OutlinedButton` / `TextButton` |
 | `Colors.blue/green/white` | `ColorScheme` 语义角色 |
 | 手写拖拽条 | `BottomSheetThemeData(showDragHandle: true)` |
 | `Container(color:)` 状态条 | `Material(color:, shape:)` |
 
 设置页的端侧模型卡片也是这套规则的一部分：Qwen 卡片按原生 `capabilities.presets` 列出**两个** Qwen3-4B-Instruct-2507 身份，安装动作通过 `MenuAnchor` 选择 AI Hub 下载、QAIRT 导入或 GGUF 导入；已安装身份用 `Chip` 标记，不再用一行“the model”掩盖上游 checkpoint。
+
+聊天输入区将语音、文字和发送动作放进同一 `AppShapes.surface` 容器，焦点描边使用主题主色；桌面最大宽度 840 dp，发送/停止和消息动作保留至少 48 dp 触控面积。空状态使用主题容器渐变与居中的标题层级，无持续动画。消息编辑操作在窄屏、大字体下换行，减弱动画时流式状态使用静态图标。
+
+`flutter test tools/capture_chat_preview_test.dart` 在 `docs/previews/` 中生成使用示例文字的组件预览。同目录的 `plk110-mao.png` 和 `plk110-deepseek.png` 来自 Android 真机截图，分别展示聊天页与全身舞台。
 
 ## 5. 新代码准入清单
 

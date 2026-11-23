@@ -8,19 +8,41 @@ import 'package:talk2u/src/models/character.dart';
 import 'package:talk2u/src/models/provider_profile.dart';
 import 'package:talk2u/src/l10n/app_strings.dart';
 import 'package:talk2u/src/prompts/persona_prompts.dart';
+import 'package:talk2u/src/prompts/offline_prompt.dart';
 import 'package:talk2u/src/rust/api/chat_api.dart' as rust_api;
 import 'package:talk2u/src/rust/api/data_models.dart';
 import 'package:talk2u/src/services/offline_llm_service.dart';
+import 'package:talk2u/src/services/contact_schedule.dart';
 
 @visibleForTesting
 typedef TestStreamSetup = void Function(Stream<ChatStreamEvent>, String);
 
+typedef SaveAssistantMessage =
+    Future<bool> Function({
+      required String conversationId,
+      required String content,
+      required String model,
+    });
+
+const _companionModel = 'companion';
+
+bool isCompanionOpening(Message message) =>
+    message.role == MessageRole.assistant && message.model == _companionModel;
+
 class ChatState extends ChangeNotifier with WidgetsBindingObserver {
-  ChatState({Future<Conversation?> Function(String)? readConversation})
-    : _readConversation =
-          readConversation ?? ((id) => rust_api.getConversation(id: id));
+  ChatState({
+    Future<Conversation?> Function(String)? readConversation,
+    SaveAssistantMessage? saveAssistant,
+  }) : _readConversation =
+           readConversation ?? ((id) => rust_api.getConversation(id: id)),
+       _saveAssistant = saveAssistant ?? rust_api.addAssistantMessageWithModel;
 
   final Future<Conversation?> Function(String) _readConversation;
+  final SaveAssistantMessage _saveAssistant;
+  Future<bool>? _questionWrite;
+  Object? _openingDraft;
+  bool _draftUsesOfflineModel = false;
+  Future<void>? _stoppingDraft;
   bool _disposed = false;
   bool _observingLifecycle = false;
   bool _appActive = true;
@@ -107,6 +129,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   String? _regeneratingMessageId;
   int _loadToken = 0;
   int _streamToken = 0;
+  Set<String> _assistantIdsAtStreamStart = {};
 
   String? get currentConversationId => _currentConversationId;
   bool get enableThinking => _enableThinking;
@@ -185,6 +208,15 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
       WidgetsBinding.instance.addObserver(this);
       _observingLifecycle = true;
     }
+    // Restore character associations before a saved chat can be selected.
+    // Reading history must succeed even when provider initialization fails.
+    await _loadConversationCharacterMap();
+    try {
+      await CharacterStore.instance.load();
+    } catch (e) {
+      debugPrint('Failed to load character library: $e');
+    }
+    await refreshConversationList();
     try {
       final settings = await rust_api.getSettings();
       _applyProviderSettings(settings);
@@ -201,12 +233,10 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
           await _persistSelectedProvider(offline.first);
         }
       }
-      await CharacterStore.instance.load();
-      await _loadConversationCharacterMap();
-      await refreshConversationList();
     } catch (e) {
       debugPrint('Failed to initialize: $e');
     }
+    notifyListeners();
   }
 
   void _applyProviderSettings(AppSettings settings) {
@@ -406,12 +436,12 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     }
     final token = ++_loadToken;
     try {
-      _regeneratingMessageId = null;
       final conv = await _readConversation(id);
       // A newer load or a new generation started while this read was in
       // flight; applying it now would overwrite fresher UI state.
       if (_disposed || token != _loadToken) return false;
       if (conv != null) {
+        _regeneratingMessageId = null;
         _currentConversationId = conv.id;
         _messages = conv.messages;
         if (!preserveError) {
@@ -443,6 +473,11 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
         _abortActiveGeneration();
       }
       await rust_api.deleteConversation(id: id);
+      if (Platform.isAndroid) {
+        ContactSchedule.channel.invokeMethod<void>('forget', {
+          'conversation': id,
+        }).ignore();
+      }
       if (_currentConversationId == id) {
         _currentConversationId = null;
         _messages = [];
@@ -548,7 +583,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     _preparingSend = true;
     try {
       final msgIndex = _messages.indexWhere((m) => m.id == assistantMessageId);
-      if (msgIndex < 0) return;
+      if (msgIndex < 0 || isCompanionOpening(_messages[msgIndex])) return;
       final rejectedReply = _messages[msgIndex].content;
 
       final hasLaterMessages = _messages
@@ -633,6 +668,8 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _abortActiveGeneration() {
+    cancelOpeningDraft();
+    _questionWrite = null;
     _selectionToken++;
     _loadToken++;
     _streamToken++;
@@ -664,6 +701,11 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     // clear the stream that is about to start.
     _loadToken++;
     _streamToken++;
+    _retryDoneTimer?.cancel();
+    _assistantIdsAtStreamStart = _messages
+        .where((message) => message.role == MessageRole.assistant)
+        .map((message) => message.id)
+        .toSet();
     _isStreaming = true;
     _resetStreamText();
     _errorMessage = null;
@@ -763,6 +805,12 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
         if (_currentConversationId != conversationId) return;
 
         _emitResponseEvent(event);
+        // Synchronous consumers may switch conversations or start another turn.
+        if (_disposed ||
+            streamToken != _streamToken ||
+            _currentConversationId != conversationId) {
+          return;
+        }
         try {
           event.when(
             contentDelta: (delta) {
@@ -780,26 +828,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
             },
             done: () {
               _doneEventReceived = true;
-              final wasCancelled = _generationWasCancelled;
-              final activeError = _errorMessage;
-              endStreaming();
-              if (_currentConversationId != conversationId) return;
-              loadConversation(conversationId, preserveError: true).then((
-                applied,
-              ) {
-                if (!applied || _disposed || streamToken != _streamToken) {
-                  return;
-                }
-                if (activeError != null && _errorMessage == null) {
-                  _errorMessage = activeError;
-                }
-                refreshConversationList();
-                if (_errorMessage == null && !wasCancelled) {
-                  _completedResponseRevision++;
-                  _checkAndTriggerMemorySummarize(conversationId);
-                }
-                notifyListeners();
-              });
+              unawaited(_finishStream(conversationId, streamToken));
             },
             error: (msg) {
               _errorMessage = msg;
@@ -809,46 +838,100 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
           );
         } catch (e) {
           debugPrint('[ChatState] Error processing stream event: $e');
-          if (_isStreaming) endStreaming();
           _errorMessage = e.toString();
-          if (_currentConversationId == conversationId) {
-            loadConversation(conversationId, preserveError: true).then((_) {
-              notifyListeners();
-            });
-          } else {
-            notifyListeners();
-          }
+          _doneEventReceived = true;
+          unawaited(_finishStream(conversationId, streamToken));
         }
       },
       onError: (e) {
         debugPrint('[ChatState] Stream error: $e');
-        if (streamToken != _streamToken) return;
+        if (_disposed || streamToken != _streamToken || _doneEventReceived) {
+          return;
+        }
         if (_currentConversationId != conversationId) return;
-        if (_isStreaming) endStreaming();
         _errorMessage = e.toString();
-        loadConversation(conversationId, preserveError: true).then((_) {
-          notifyListeners();
-        });
+        _doneEventReceived = true;
+        unawaited(_finishStream(conversationId, streamToken));
       },
       onDone: () {
-        if (streamToken != _streamToken) return;
+        if (_disposed || streamToken != _streamToken) return;
+        if (_currentConversationId != conversationId) return;
         if (!_isStreaming || _doneEventReceived) return;
 
-        final activeError = _errorMessage;
-        _retryDoneCheck(conversationId, activeError, 0, streamToken);
+        _retryDoneCheck(conversationId, 0, streamToken);
       },
     );
   }
 
-  void _retryDoneCheck(
-    String conversationId,
-    String? activeError,
-    int attempt,
-    int streamToken,
-  ) {
+  // Keep the stream bubble visible until persistence has been read. Apply the
+  // saved reply and end streaming in one notification, so no frame loses text.
+  Future<void> _finishStream(String conversationId, int streamToken) async {
+    final loadToken = ++_loadToken;
+    final previousAssistantIds = _assistantIdsAtStreamStart;
+    Conversation? conversation;
+    try {
+      conversation = await _readConversation(conversationId);
+    } catch (error) {
+      debugPrint('[ChatState] Failed to read completed response: $error');
+    }
+    if (_disposed ||
+        streamToken != _streamToken ||
+        loadToken != _loadToken ||
+        _currentConversationId != conversationId) {
+      return;
+    }
+
+    final replies = conversation?.messages
+        .where((message) => message.role != MessageRole.system)
+        .toList();
+    final last = replies == null || replies.isEmpty ? null : replies.last;
+    final hasNewReply =
+        last != null &&
+        last.role == MessageRole.assistant &&
+        !previousAssistantIds.contains(last.id);
+    if (hasNewReply) {
+      _messages = conversation!.messages;
+      _dialogueStyle = conversation.dialogueStyle;
+      _resetStreamText();
+      if (_errorMessage == null && !_generationWasCancelled) {
+        _completedResponseRevision++;
+        _checkAndTriggerMemorySummarize(conversationId);
+      }
+      unawaited(refreshConversationList());
+    } else {
+      // A failed read or an unchanged regeneration target is not proof of a
+      // completed turn. Retain received text in the transcript for retry/reload.
+      if (!_generationWasCancelled) {
+        _errorMessage ??= AppStrings.current.responseInterrupted;
+      }
+      final partial = currentStreamingContent;
+      if (partial.isNotEmpty) {
+        _messages =
+            _messages
+                .where((message) => message.id != _regeneratingMessageId)
+                .toList()
+              ..add(
+                Message(
+                  id: 'local-stream-$streamToken',
+                  role: MessageRole.assistant,
+                  content: partial,
+                  thinkingContent: currentThinkingContent.isEmpty
+                      ? null
+                      : currentThinkingContent,
+                  model: _selectedModel,
+                  timestamp: DateTime.now().millisecondsSinceEpoch,
+                  messageType: MessageType.say,
+                ),
+              );
+      }
+    }
+    endStreaming();
+  }
+
+  void _retryDoneCheck(String conversationId, int attempt, int streamToken) {
     const delays = [300, 700, 1000];
 
-    if (streamToken != _streamToken) return;
+    if (_disposed || streamToken != _streamToken) return;
     if (attempt >= delays.length) {
       if (_doneEventReceived || !_isStreaming) return;
       if (_currentConversationId != conversationId) return;
@@ -856,36 +939,168 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
       debugPrint(
         '[ChatState] Stream closed without Done after 2s grace (conv=$conversationId)',
       );
-      endStreaming();
-      loadConversation(conversationId, preserveError: true).then((applied) {
-        if (!applied) return;
-        if (activeError != null && _errorMessage == null) {
-          _errorMessage = activeError;
-        }
-        final hasAssistantResponse =
-            _messages.isNotEmpty &&
-            _messages.last.role == MessageRole.assistant;
-        if (hasAssistantResponse && !_generationWasCancelled) {
-          refreshConversationList();
-          if (_errorMessage == null) {
-            _completedResponseRevision++;
-            _checkAndTriggerMemorySummarize(conversationId);
-          }
-        } else if (!_generationWasCancelled) {
-          _errorMessage ??= AppStrings.current.responseInterrupted;
-        }
-        notifyListeners();
-      });
+      _doneEventReceived = true;
+      unawaited(_finishStream(conversationId, streamToken));
       return;
     }
 
     _retryDoneTimer?.cancel();
     _retryDoneTimer = Timer(Duration(milliseconds: delays[attempt]), () {
-      if (streamToken != _streamToken) return;
+      if (_disposed || streamToken != _streamToken) return;
       if (_doneEventReceived || !_isStreaming) return;
       if (_currentConversationId != conversationId) return;
-      _retryDoneCheck(conversationId, activeError, attempt + 1, streamToken);
+      _retryDoneCheck(conversationId, attempt + 1, streamToken);
     });
+  }
+
+  // A local opening is an assistant turn. Joining its write before sending
+  // ensures even an immediate spoken answer sees the question in history.
+  bool get canAskCompanionQuestion {
+    if (_disposed || _isStreaming || _preparingSend || _questionWrite != null) {
+      return false;
+    }
+    var answered = false;
+    for (final message in _messages.reversed) {
+      if (message.role == MessageRole.user) answered = true;
+      if (isCompanionOpening(message)) {
+        return answered &&
+            DateTime.now().millisecondsSinceEpoch - message.timestamp >= 300000;
+      }
+      if (!answered &&
+          message.role == MessageRole.assistant &&
+          (message.content.trimRight().endsWith('?') ||
+              message.content.trimRight().endsWith('？'))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  void cancelOpeningDraft() {
+    _openingDraft = null;
+    if (_draftUsesOfflineModel) {
+      _draftUsesOfflineModel = false;
+      _stoppingDraft = OfflineLlmService.instance.stopGeneration().catchError(
+        (Object _) {},
+      );
+    }
+  }
+
+  Future<String?> openAsCompanion({
+    required String occasion,
+    required String language,
+    required String fallback,
+    required bool Function() stillWelcome,
+  }) async {
+    if (_openingDraft != null || !canAskCompanionQuestion) return null;
+    final draft = _openingDraft = Object();
+    final selection = _selectionToken;
+    final provider = selectedProvider;
+    bool current() =>
+        identical(_openingDraft, draft) &&
+        selection == _selectionToken &&
+        identical(selectedProvider, provider) &&
+        canAskCompanionQuestion &&
+        stillWelcome();
+    var line = fallback;
+    try {
+      final local = OfflineLlmService.instance;
+      if (provider != null &&
+          (provider.isLocal ? local.modelReady : provider.isConfigured)) {
+        final prompt = await rust_api.companionPrompt(
+          conversationId: _currentConversationId,
+          persona:
+              _currentCharacter?.buildSystemPrompt() ?? defaultCompanionPrompt,
+          occasion: occasion,
+          language: language,
+        );
+        if (!current()) throw const FormatException('Stale opening');
+        final String draftText;
+        if (provider.isLocal) {
+          await _stoppingDraft;
+          if (!current() || local.generating) {
+            throw const FormatException('Opening superseded');
+          }
+          _draftUsesOfflineModel = true;
+          draftText = await local
+              .generate(buildOfflinePrompt(prompt).messages, maxTokens: 128)
+              .timeout(
+                const Duration(seconds: 10),
+                onTimeout: () async {
+                  if (identical(_openingDraft, draft)) {
+                    await local.stopGeneration();
+                  }
+                  return '';
+                },
+              );
+        } else {
+          draftText = await rust_api.draftCompanionLine(
+            messages: prompt,
+            providerId: provider.id,
+          );
+        }
+        final candidate = draftText.trim();
+        if (candidate.isNotEmpty &&
+            candidate.length <= 280 &&
+            !candidate.contains('<think>') &&
+            !_messages.reversed
+                .take(12)
+                .any((m) => m.content.trim() == candidate)) {
+          line = candidate;
+        }
+      }
+    } catch (error) {
+      debugPrint('Companion draft unavailable (${error.runtimeType})');
+    } finally {
+      if (identical(_openingDraft, draft)) _draftUsesOfflineModel = false;
+    }
+    if (!current()) {
+      if (identical(_openingDraft, draft)) _openingDraft = null;
+      return null;
+    }
+    _openingDraft = null;
+    return await askCompanionQuestion(line) ? line : null;
+  }
+
+  Future<bool> askCompanionQuestion(String text) async {
+    if (!canAskCompanionQuestion || text.trim().isEmpty) return false;
+    final write = _questionWrite = _saveQuestion(text, _selectionToken);
+    try {
+      return await write;
+    } finally {
+      if (identical(write, _questionWrite)) _questionWrite = null;
+    }
+  }
+
+  String? get lastCompanionQuestion =>
+      _messages.reversed.where(isCompanionOpening).firstOrNull?.content;
+
+  Future<String?> _ensureConversation(int token) async {
+    if (_currentConversationId != null) return _currentConversationId;
+    final conversation = await rust_api.createConversation();
+    if (_disposed || token != _selectionToken) return null;
+    _currentCharacter = null;
+    _messages = [];
+    return _currentConversationId = conversation.id;
+  }
+
+  Future<bool> _saveQuestion(String text, int token) async {
+    try {
+      final id = await _ensureConversation(token);
+      if (id == null || _disposed || token != _selectionToken) return false;
+      final saved = await _saveAssistant(
+        conversationId: id,
+        content: text,
+        model: _companionModel,
+      );
+      if (!saved || _disposed || token != _selectionToken) return false;
+      final loaded = await loadConversation(id, preserveError: true);
+      if (loaded) unawaited(refreshConversationList());
+      return loaded;
+    } catch (error) {
+      debugPrint('Failed to save companion question: $error');
+      return false;
+    }
   }
 
   Future<void> sendMessage(String content) async {
@@ -901,14 +1116,30 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     _errorMessage = null;
     _lastFailedContent = null;
     try {
+      cancelOpeningDraft();
+      await _stoppingDraft;
+      await _questionWrite;
+      if (_disposed || selectionToken != _selectionToken) return;
       if (!await _ensureSelectedProviderReady()) return;
       if (_disposed || selectionToken != _selectionToken) return;
-      if (_currentConversationId == null) {
-        final conversation = await rust_api.createConversation();
+      final id = await _ensureConversation(selectionToken);
+      if (id == null || _disposed || selectionToken != _selectionToken) return;
+      if (!_conversationCharacterMap.containsKey(id)) {
+        _conversationCharacterMap[id] = _currentCharacter?.id ?? 'default';
+        await _saveConversationCharacterMap();
         if (_disposed || selectionToken != _selectionToken) return;
-        _currentConversationId = conversation.id;
-        _messages = [];
-        _currentCharacter = null;
+      }
+      if (!_messages.any((m) => m.role == MessageRole.system)) {
+        final saved = await rust_api.addSystemMessage(
+          conversationId: id,
+          content:
+              _currentCharacter?.buildSystemPrompt() ?? defaultCompanionPrompt,
+        );
+        if (_disposed || selectionToken != _selectionToken) return;
+        if (!saved || !await loadConversation(id, preserveError: true)) {
+          throw StateError('Unable to prepare the conversation persona');
+        }
+        if (_disposed || selectionToken != _selectionToken) return;
       }
     } catch (error) {
       if (!_disposed && selectionToken == _selectionToken) {
@@ -925,6 +1156,13 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     final conversationId = _currentConversationId;
     if (conversationId == null || _disposed) return;
 
+    unawaited(
+      ContactSchedule.observe(
+        _currentCharacter?.id ?? 'default',
+        conversationId,
+        content,
+      ),
+    );
     startStreaming();
     final streamToken = _streamToken;
 
@@ -1011,160 +1249,6 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     return false;
   }
 
-  /// Builds the on-device prompt.
-  ///
-  /// GenieX runs the local Qwen3 session with `enable_sampling = false`, so the
-  /// same prompt always produces the same tokens. Rewriting a reply therefore
-  /// has to change the prompt: the rejected answer is quoted back with an
-  /// explicit instruction not to repeat it, which is the same contract the
-  /// cloud path gets from `build_regeneration_directive`.
-  ({List<OfflineChatMessage> messages, int maxOutputTokens})
-  _buildOfflinePrompt({String? avoidRepeat}) {
-    // Qwen3 runs in a 4096-token window, so the prompt is budgeted in tokens
-    // (≈1.5 per CJK glyph) rather than characters. The output budget is then
-    // computed from the actual prompt: a short turn can produce a long reply,
-    // while a full history still reserves at least 512 output tokens.
-    const promptTokenBudget = OfflineLlmService.contextSize - 1024 - 128;
-    final quoted = avoidRepeat?.trim() ?? '';
-    final rewriteDirective = quoted.isEmpty
-        ? null
-        : offlineRewriteDirective(String.fromCharCodes(quoted.runes.take(600)));
-    // Reserve the rewrite instruction before history so a regeneration cannot
-    // push the total prompt past the context window.
-    var remainingTokens =
-        promptTokenBudget -
-        (rewriteDirective == null
-            ? 0
-            : _estimateOfflineTokens(rewriteDirective));
-    final rawSystemMessages = _messages
-        .where((message) => message.role == MessageRole.system)
-        .map(
-          (message) =>
-              OfflineChatMessage(role: 'system', content: message.content),
-        )
-        .toList(growable: false);
-    final systemMessages = <OfflineChatMessage>[];
-    for (final message in rawSystemMessages) {
-      final tokens = _estimateOfflineTokens(message.content);
-      if (tokens <= remainingTokens) {
-        systemMessages.add(message);
-        remainingTokens -= tokens;
-      } else if (systemMessages.isEmpty && remainingTokens > 64) {
-        // A single oversized persona must not starve the entire prompt. Keep
-        // its beginning (identity, tone) and drop the tail.
-        systemMessages.add(
-          OfflineChatMessage(
-            role: 'system',
-            content: _headByTokenBudget(message.content, remainingTokens),
-          ),
-        );
-        remainingTokens = 0;
-        break;
-      } else {
-        break;
-      }
-    }
-
-    final recent = <OfflineChatMessage>[];
-    for (final message in _messages.reversed) {
-      if (message.role == MessageRole.system ||
-          message.content.trim().isEmpty) {
-        continue;
-      }
-      final tokens = _estimateOfflineTokens(message.content);
-      // The newest non-system message must survive even when a large system
-      // prompt already consumed the budget; otherwise the model receives no
-      // actual question.
-      final allowance = recent.isEmpty && remainingTokens < 96
-          ? 96
-          : remainingTokens;
-      final content = tokens <= allowance
-          ? message.content
-          : _tailByTokenBudget(message.content, allowance);
-      if (content.trim().isEmpty) break;
-      recent.add(
-        OfflineChatMessage(
-          role: message.role == MessageRole.assistant ? 'assistant' : 'user',
-          content: content,
-        ),
-      );
-      remainingTokens -= _estimateOfflineTokens(content);
-      if (remainingTokens <= 64) break;
-    }
-
-    final messages = [...systemMessages, ...recent.reversed];
-    if (rewriteDirective != null) {
-      messages.add(
-        OfflineChatMessage(role: 'system', content: rewriteDirective),
-      );
-    }
-    final promptTokens = messages.fold<int>(
-      0,
-      (total, message) => total + _estimateOfflineTokens(message.content),
-    );
-    final outputTokens = (OfflineLlmService.contextSize - promptTokens - 128)
-        .clamp(512, OfflineLlmService.maxOutputTokens);
-    return (messages: messages, maxOutputTokens: outputTokens);
-  }
-
-  static int _estimateOfflineTokens(String text) {
-    var cjk = 0;
-    var other = 0;
-    for (final rune in text.runes) {
-      final isCjk =
-          (rune >= 0x3400 && rune <= 0x9FFF) ||
-          (rune >= 0x20000 && rune <= 0x2FA1F) ||
-          (rune >= 0x3040 && rune <= 0x30FF) ||
-          (rune >= 0xAC00 && rune <= 0xD7AF);
-      if (isCjk) {
-        cjk++;
-      } else {
-        other++;
-      }
-    }
-    return (cjk * 1.5).ceil() + (other / 4).ceil() + 4;
-  }
-
-  /// Keeps the first part of a long system prompt.
-  ///
-  /// Identity and tone instructions sit at the front; truncating the tail is
-  /// safer than dropping the whole persona when a character card is huge.
-  static String _headByTokenBudget(String text, int tokenBudget) {
-    if (tokenBudget <= 0) return '';
-    final runes = text.runes.toList(growable: false);
-    var low = 0;
-    var high = runes.length;
-    while (low < high) {
-      final mid = (low + high + 1) ~/ 2;
-      final candidate = String.fromCharCodes(runes.sublist(0, mid));
-      if (_estimateOfflineTokens(candidate) <= tokenBudget) {
-        low = mid;
-      } else {
-        high = mid - 1;
-      }
-    }
-    return String.fromCharCodes(runes.sublist(0, low));
-  }
-
-  /// Keeps the newest part of a long message without splitting a surrogate
-  /// pair, which would corrupt the prompt sent to the native tokenizer.
-  static String _tailByTokenBudget(String text, int tokenBudget) {
-    if (tokenBudget <= 0) return '';
-    final runes = text.runes.toList(growable: false);
-    var low = 0;
-    var high = runes.length;
-    while (low < high) {
-      final mid = (low + high) ~/ 2;
-      final candidate = String.fromCharCodes(runes.sublist(mid));
-      if (_estimateOfflineTokens(candidate) <= tokenBudget) {
-        high = mid;
-      } else {
-        low = mid + 1;
-      }
-    }
-    return String.fromCharCodes(runes.sublist(low));
-  }
-
   Future<void> _generateOfflineAssistant(
     String conversationId, {
     String? avoidRepeat,
@@ -1176,7 +1260,23 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
         streamToken == _streamToken &&
         _currentConversationId == conversationId;
     try {
-      final prompt = _buildOfflinePrompt(avoidRepeat: avoidRepeat);
+      final query = _messages
+          .where((m) => m.role == MessageRole.user)
+          .lastOrNull
+          ?.content;
+      final memories = query == null
+          ? const <MemorySearchResult>[]
+          : await rust_api.searchMemories(
+              conversationId: conversationId,
+              query: query,
+              topK: BigInt.from(3),
+            );
+      if (!isCurrent()) return;
+      final prompt = buildOfflinePrompt(
+        _messages,
+        avoidRepeat: avoidRepeat,
+        memories: memories.map((m) => m.summary),
+      );
       final response = await OfflineLlmService.instance.generate(
         prompt.messages,
         maxTokens: prompt.maxOutputTokens,
@@ -1185,7 +1285,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
         },
       );
       if (!isCurrent() || _generationWasCancelled) return;
-      final saved = await rust_api.addAssistantMessageWithModel(
+      final saved = await _saveAssistant(
         conversationId: conversationId,
         content: response,
         model: model,
@@ -1208,7 +1308,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     } catch (error) {
       if (error is OfflineGenerationCancelled) {
         if (isCurrent()) {
-          final partial = _currentStreamingContent.trim();
+          final partial = currentStreamingContent.trim();
           _generationWasCancelled = true;
           _emitResponseEvent(const ChatStreamEvent.generationCancelled());
           endStreaming();

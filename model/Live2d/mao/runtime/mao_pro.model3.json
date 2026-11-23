@@ -10,6 +10,14 @@
 		"DisplayInfo": "mao_pro.cdi3.json",
 		"Expressions": [
 			{
+				"Name": "attentive",
+				"File": "expressions/attentive.exp3.json"
+			},
+			{
+				"Name": "soft_smile",
+				"File": "expressions/soft_smile.exp3.json"
+			},
+			{
 				"Name": "exp_01",
 				"File": "expressions/exp_01.exp3.json"
 			},
@@ -43,6 +51,11 @@
 			}
 		],
 		"Motions": {
+			"Dance": [
+				{
+					"File": "motions/companion_dance.motion3.json"
+				}
+			],
 			"Idle": [
 				{
 					"File": "motions/mtn_01.motion3.json"
@@ -94,7 +107,27 @@
 		},
 		{
 			"Id": "HitAreaBody",
-			"Name": ""
+			"Name": "Body",
+			"Talk2uRegions": [
+				{
+					"Name": "chest",
+					"Bounds": [
+						0.15,
+						0.53,
+						0.85,
+						0.86
+					]
+				},
+				{
+					"Name": "pelvis",
+					"Bounds": [
+						0.3,
+						0.0,
+						0.7,
+						0.17
+					]
+				}
+			]
 		}
 	]
 }

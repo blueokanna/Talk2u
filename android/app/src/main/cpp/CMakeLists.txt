@@ -96,6 +96,24 @@ add_subdirectory(
 )
 target_compile_definitions(Framework PUBLIC CSM_TARGET_ANDROID_ES2)
 
+# R.5's ParseNumeric only recognizes a comma or line feed after a number.
+# Compact motion/expression JSON can therefore fail inside an SDK loader. Build
+# the corrected translation unit locally from the installed licensed framework.
+set(cubism_json "${CUBISM_FRAMEWORK_PATH}/src/Utils/CubismJson.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${cubism_json}")
+file(READ "${cubism_json}" json_source)
+set(r5_terminators [=[case '\n': case ',':  //]=])
+string(REPLACE "${r5_terminators}" [=[case '\n': case ',': case ']': case '}': case ' ': case '\t':  //]=] corrected_json "${json_source}")
+if(NOT json_source STREQUAL corrected_json)
+    set(local_json "${CMAKE_CURRENT_BINARY_DIR}/CubismJson.cpp")
+    file(CONFIGURE OUTPUT "${local_json}" CONTENT "@corrected_json@" @ONLY)
+    get_target_property(framework_sources Framework SOURCES)
+    list(REMOVE_ITEM framework_sources "${cubism_json}")
+    set_property(TARGET Framework PROPERTY SOURCES "${framework_sources}")
+    target_sources(Framework PRIVATE "${local_json}")
+    target_include_directories(Framework PRIVATE "${CUBISM_FRAMEWORK_PATH}/src/Utils")
+endif()
+
 add_library(
     talk2u_live2d
     SHARED
@@ -105,11 +123,6 @@ add_library(
 target_compile_features(talk2u_live2d PRIVATE cxx_std_17)
 target_compile_options(talk2u_live2d PRIVATE -Wall -Wextra -Werror=return-type)
 target_compile_definitions(talk2u_live2d PRIVATE CSM_TARGET_ANDROID_ES2)
-target_include_directories(
-    talk2u_live2d
-    PRIVATE
-    "${CUBISM_SDK_ROOT}/Samples/OpenGL/thirdParty/stb"
-)
 target_link_options(talk2u_live2d PRIVATE "-Wl,-z,max-page-size=16384")
 target_link_libraries(
     talk2u_live2d

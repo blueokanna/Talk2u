@@ -150,6 +150,7 @@ pub(crate) fn inspect(path: &Path) -> Result<Summary, String> {
         embedding_length: None,
     };
 
+    let mut alignment = 32;
     for _ in 0..kv_count {
         let key = reader.string()?;
         let value_type = reader.u32()?;
@@ -163,6 +164,7 @@ pub(crate) fn inspect(path: &Path) -> Result<Summary, String> {
             "general.file_type" => {
                 summary.file_type = reader.u32_value(value_type)?;
             }
+            "general.alignment" if value_type == ty::UINT32 => alignment = reader.u32()?,
             "qwen3.block_count" => {
                 summary.block_count = reader.u32_value(value_type)?;
             }
@@ -173,6 +175,26 @@ pub(crate) fn inspect(path: &Path) -> Result<Summary, String> {
         }
     }
 
+    // These are the Q4_0 and Q8_0 checkpoints accepted by the Android importer.
+    // A partially downloaded file can contain all its metadata and still be
+    // several GiB short. Check its tensor extents before replacing a model.
+    if matches!(summary.file_type, Some(2 | 7)) {
+        if !alignment.is_power_of_two() {
+            return Err("invalid GGUF tensor alignment".to_owned());
+        }
+        let mut payload_bytes = 0;
+        for _ in 0..tensor_count {
+            payload_bytes = payload_bytes.max(reader.tensor_end()?);
+        }
+        let header_bytes = MAX_HEADER_BYTES - reader.inner.limit();
+        let data_start = header_bytes.next_multiple_of(u64::from(alignment));
+        if file_bytes.saturating_sub(data_start) < payload_bytes {
+            return Err(format!(
+                "the GGUF tensor data is truncated: {file_bytes} bytes on disk, at least {} required",
+                u128::from(data_start) + u128::from(payload_bytes)
+            ));
+        }
+    }
     Ok(summary)
 }
 
@@ -284,6 +306,49 @@ impl<R: Read> Reader<R> {
             }
             other => Err(format!("unknown GGUF metadata value type {other}")),
         }
+    }
+
+    fn tensor_end(&mut self) -> Result<u64, String> {
+        self.skip_value(ty::STRING)?; // tensor name
+        let rank = self.u32()?;
+        if !(1..=4).contains(&rank) {
+            return Err(format!("invalid GGUF tensor rank {rank}"));
+        }
+        let columns = self.u64()?;
+        let mut rows = 1u64;
+        for _ in 1..rank {
+            rows = rows
+                .checked_mul(self.u64()?)
+                .ok_or("GGUF tensor dimension overflow")?;
+        }
+        let kind = self.u32()?;
+        let offset = self.u64()?;
+        // ggml block size and encoded bytes per block. Legacy checkpoints can
+        // include unquantized norms and quantized output/embedding tensors.
+        let (block, bytes) = match kind {
+            0 => (1, 4),      // F32
+            1 | 30 => (1, 2), // F16, BF16
+            2 => (32, 18),    // Q4_0
+            3 => (32, 20),    // Q4_1
+            6 => (32, 22),    // Q5_0
+            7 => (32, 24),    // Q5_1
+            8 => (32, 34),    // Q8_0
+            // The Android importer advertises full HTP support for legacy
+            // weights. Unknown tensor encodings cannot be size-checked here.
+            _ => {
+                return Err(format!(
+                    "unsupported tensor encoding {kind} in a legacy GGUF"
+                ));
+            }
+        };
+        if columns == 0 || rows == 0 || !columns.is_multiple_of(block) {
+            return Err("invalid GGUF tensor dimensions".to_owned());
+        }
+        (columns / block)
+            .checked_mul(bytes)
+            .and_then(|n| n.checked_mul(rows))
+            .and_then(|n| offset.checked_add(n))
+            .ok_or_else(|| "GGUF tensor extent overflow".to_owned())
     }
 
     /// Reads a `STRING` value, or skips it when the file typed it differently.
@@ -495,6 +560,34 @@ mod tests {
             assert!(
                 error.contains("truncated") || error.contains("string"),
                 "cut {cut}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn checks_legacy_tensor_extents_without_reading_the_weights() {
+        for (file_type, kind, encoded_bytes) in [(2, 2, 18), (7, 8, 34)] {
+            let mut bytes = build(
+                3,
+                1,
+                &[
+                    ("general.file_type", Kv::U32(file_type)),
+                    ("general.alignment", Kv::U32(64)),
+                ],
+            );
+            push_str(&mut bytes, "weights");
+            push_u32(&mut bytes, 2);
+            push_u64(&mut bytes, 32);
+            push_u64(&mut bytes, 3);
+            push_u32(&mut bytes, kind);
+            push_u64(&mut bytes, 64);
+            bytes.resize(bytes.len().next_multiple_of(64) + 64 + 3 * encoded_bytes, 0);
+            assert!(inspect_bytes(&bytes).is_ok());
+            bytes.pop();
+            assert!(
+                inspect_bytes(&bytes)
+                    .unwrap_err()
+                    .contains("tensor data is truncated")
             );
         }
     }

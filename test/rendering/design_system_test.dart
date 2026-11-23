@@ -73,7 +73,9 @@ void main() {
     expect(clock.turns, closeTo(0.3, 0.0001));
 
     await tester.pumpWidget(app(false));
-    expect(clock.running, isTrue);
+    // Reading the clock does not paint anything. An idle screen must not keep
+    // scheduling frames until an actual ambient painter subscribes.
+    expect(clock.running, isFalse);
 
     await tester.pumpWidget(const SizedBox());
   });

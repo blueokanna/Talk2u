@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:talk2u/src/services/turn_taking.dart';
+import 'package:talk2u/src/services/companion_behavior.dart';
 
 enum CallPhase { idle, listening, thinking, speaking, halted }
 
@@ -49,6 +50,7 @@ class CallSession extends ChangeNotifier {
     required CallSpeechPort port,
     required Future<void> Function(String text) onSend,
     required Future<void> Function() onStopGeneration,
+    this.onPerformance,
     ReferenceAnchoredEchoGate? gate,
     this.settleDelay = const Duration(milliseconds: 320),
     this.maximumTurnMilliseconds = 120000,
@@ -60,6 +62,7 @@ class CallSession extends ChangeNotifier {
   final CallSpeechPort _port;
   final Future<void> Function(String text) _onSend;
   final Future<void> Function() _onStopGeneration;
+  final Future<void> Function(CompanionPerformance)? onPerformance;
   final ReferenceAnchoredEchoGate _gate;
   final Duration settleDelay;
   final int maximumTurnMilliseconds;
@@ -72,8 +75,10 @@ class CallSession extends ChangeNotifier {
   Future<void>? _startOperation;
   Future<void>? _stopOperation;
   Future<void>? _interruptOperation;
-  bool _openingCapture = false;
+  Future<void>? _openingCapture;
   bool _microphonePaused = false;
+  bool _holdCaptureForPlayback = false;
+  bool _voiceInterruptions = false;
   bool _acceptResponses = false;
   bool _disposed = false;
   int _generation = 0;
@@ -89,11 +94,19 @@ class CallSession extends ChangeNotifier {
   bool get isBusy => _busy;
   String? get lastError => _lastError;
   int get bargeInCount => _bargeInCount;
-  bool get acousticBargeIn => _port.echoCancellationVerified;
+  // An opening line precedes this call's echo check. A song can also be
+  // transcribed as speech even with AEC. Both remain interruptible by touch.
+  bool get acousticBargeIn =>
+      _voiceInterruptions &&
+      !_holdCaptureForPlayback &&
+      _port.echoCancellationVerified;
   String get captureSource => _port.captureSource;
   bool _current(int generation) => !_disposed && generation == _generation;
 
-  Future<void> start() async {
+  Future<void> start({
+    String? openingLine,
+    bool voiceInterruptions = false,
+  }) async {
     if (_disposed) return;
     final stopping = _stopOperation;
     if (stopping != null) await stopping;
@@ -101,7 +114,8 @@ class CallSession extends ChangeNotifier {
     final starting = _startOperation;
     if (starting != null) return starting;
     if (active) return;
-    final operation = _start();
+    _voiceInterruptions = voiceInterruptions;
+    final operation = _start(openingLine);
     _startOperation = operation;
     try {
       await operation;
@@ -110,7 +124,7 @@ class CallSession extends ChangeNotifier {
     }
   }
 
-  Future<void> _start() async {
+  Future<void> _start(String? openingLine) async {
     final generation = ++_generation;
     _lastError = null;
     _microphonePaused = false;
@@ -124,16 +138,20 @@ class CallSession extends ChangeNotifier {
       // Capabilities become authoritative only after capture has opened.
       _energySubscription ??= _port.frameEnergies.listen(_handleFrameEnergy);
       _setPhase(CallPhase.listening);
-      await _ensureCapture(generation);
-      if (!_current(generation) || !active) return;
       _captureWatchdog?.cancel();
       // VAD can finish with silence or rejected echo, producing no transcript.
       // Reopen capture after recognition settles, including between replies.
       _captureWatchdog = Timer.periodic(const Duration(milliseconds: 400), (_) {
         if (_microphonePaused || _interruptOperation != null || !active) return;
-        if (_phase == CallPhase.speaking && !acousticBargeIn) return;
+        if (_phase != CallPhase.listening && !acousticBargeIn) return;
         unawaited(_ensureCapture(_generation));
       });
+      if (openingLine == null) {
+        await _ensureCapture(generation);
+      } else {
+        _holdCaptureForPlayback = true;
+        await onResponseCompleted(openingLine);
+      }
     } catch (error) {
       if (_current(generation)) _fail(error);
     }
@@ -151,6 +169,7 @@ class CallSession extends ChangeNotifier {
 
   Future<void> _stop() async {
     _generation++;
+    _holdCaptureForPlayback = false;
     _acceptResponses = false;
     _turnTimeout?.cancel();
     _captureWatchdog?.cancel();
@@ -203,6 +222,7 @@ class CallSession extends ChangeNotifier {
 
   Future<void> _interrupt() async {
     final generation = ++_generation;
+    final drain = _phase == CallPhase.speaking && !acousticBargeIn;
     _acceptResponses = false;
     _turnTimeout?.cancel();
     _gate.reset();
@@ -220,6 +240,7 @@ class CallSession extends ChangeNotifier {
     } on Object catch (error) {
       if (_current(generation)) _lastError = error.toString();
     }
+    if (drain) await Future<void>.delayed(settleDelay);
     if (_current(generation)) await _listen();
   }
 
@@ -255,7 +276,8 @@ class CallSession extends ChangeNotifier {
 
   /// Discards speech from a provider attempt that is being retried.
   Future<void> onResponseReset() async {
-    if (!active || _disposed) return;
+    if (!active || _disposed || !_acceptResponses) return;
+    final generation = _generation;
     final speech = _streamingSpeech;
     _streamingSpeech = null;
     final pending = _streamingCompletion;
@@ -269,12 +291,15 @@ class CallSession extends ChangeNotifier {
     }
     if (pending != null) {
       try {
+        await _port.stopSpeaking();
         await pending;
       } on Object catch (_) {
         // The reset already replaced this attempt.
       }
     }
-    if (active && _phase == CallPhase.speaking) {
+    if (_current(generation) &&
+        _acceptResponses &&
+        _phase == CallPhase.speaking) {
       _setPhase(CallPhase.thinking);
     }
   }
@@ -346,8 +371,10 @@ class CallSession extends ChangeNotifier {
     }
     _setPhase(CallPhase.speaking);
     try {
-      if (!acousticBargeIn && _port.listening) {
-        await _port.stopListening();
+      if (!acousticBargeIn) {
+        await _openingCapture;
+        if (!_current(generation)) return;
+        if (_port.listening) await _port.stopListening();
       }
       if (!_current(generation)) return;
       await _port.speakToCompletion(reply);
@@ -370,11 +397,16 @@ class CallSession extends ChangeNotifier {
   }
 
   void onResponseFailed() {
-    if (!active || _interruptOperation != null) return;
+    if (!active || !_acceptResponses || _interruptOperation != null) return;
     if (_phase != CallPhase.thinking && _phase != CallPhase.speaking) return;
     _acceptResponses = false;
-    unawaited(_cancelStreamingSpeech());
-    unawaited(_listen());
+    final generation = _generation;
+    final drain = _phase == CallPhase.speaking && !acousticBargeIn;
+    unawaited(() async {
+      await _cancelStreamingSpeech();
+      if (drain) await Future<void>.delayed(settleDelay);
+      if (_current(generation)) await _listen();
+    }());
   }
 
   Future<void> _cancelStreamingSpeech() async {
@@ -391,6 +423,7 @@ class CallSession extends ChangeNotifier {
     }
     if (completion != null) {
       try {
+        await _port.stopSpeaking();
         await completion;
       } on Object catch (_) {
         // A cancelled utterance is allowed to fail while unwinding.
@@ -402,7 +435,7 @@ class CallSession extends ChangeNotifier {
     if (!active || _interruptOperation != null) return;
     final transcript = raw.trim();
     if (transcript.isEmpty || _port.isSelfEcho(transcript)) return;
-    if (_phase == CallPhase.speaking && !acousticBargeIn) return;
+    if (_phase != CallPhase.listening && !acousticBargeIn) return;
     if (_phase == CallPhase.speaking || _phase == CallPhase.thinking) {
       final grace = _dispatchGraceUntil;
       if (_phase == CallPhase.thinking &&
@@ -434,16 +467,45 @@ class CallSession extends ChangeNotifier {
     }
   }
 
-  Future<void> _interruptAndDispatch(String transcript) async {
+  Future<void> _interruptAndDispatch(
+    String transcript, {
+    CompanionPerformance? selection,
+  }) async {
     final generation = _generation + 1;
     await interrupt();
     if (!_current(generation) || _phase != CallPhase.listening) return;
-    await _dispatch(transcript);
+    await _dispatch(transcript, selection: selection);
   }
 
-  Future<void> _dispatch(String transcript) async {
+  Future<void> _dispatch(
+    String transcript, {
+    CompanionPerformance? selection,
+  }) async {
     final generation = ++_generation;
     _busy = true;
+    final performance = selection ?? performanceRequest(transcript);
+    final perform = onPerformance;
+    if (performance != null && perform != null) {
+      _acceptResponses = false;
+      _turnTimeout?.cancel();
+      _holdCaptureForPlayback = performance != CompanionPerformance.dance;
+      _setPhase(CallPhase.speaking);
+      try {
+        if (!acousticBargeIn) {
+          await _openingCapture;
+          if (!_current(generation)) return;
+          await _port.stopListening();
+        }
+        if (!_current(generation)) return;
+        await perform(performance);
+        if (_current(generation)) await Future<void>.delayed(settleDelay);
+      } on Object catch (error) {
+        if (_current(generation)) _lastError = error.toString();
+      } finally {
+        if (_current(generation)) await _listen();
+      }
+      return;
+    }
     _acceptResponses = true;
     _dispatchGraceUntil = DateTime.now().add(const Duration(milliseconds: 900));
     _setPhase(CallPhase.thinking);
@@ -455,23 +517,48 @@ class CallSession extends ChangeNotifier {
       }
     });
     try {
+      if (!acousticBargeIn) {
+        await _openingCapture;
+        await _port.stopListening();
+        if (!_current(generation)) return;
+      }
       await _onSend(transcript);
     } catch (error) {
       if (_current(generation)) _fail(error);
     }
   }
 
+  Future<void> submitTyped(
+    String text, {
+    CompanionPerformance? selection,
+  }) async {
+    if (!active || text.trim().isEmpty) return;
+    if (_phase == CallPhase.listening) {
+      await _dispatch(text, selection: selection);
+    } else {
+      await _interruptAndDispatch(text, selection: selection);
+    }
+  }
+
   Future<void> _listen() async {
     if (!active || _disposed) return;
+    _holdCaptureForPlayback = false;
     _turnTimeout?.cancel();
     _busy = false;
     _setPhase(CallPhase.listening);
     if (!_microphonePaused) await _ensureCapture(_generation);
   }
 
-  Future<void> _ensureCapture(int generation) async {
-    if (_openingCapture || _port.listening || !_current(generation)) return;
-    _openingCapture = true;
+  Future<void> _ensureCapture(int generation) {
+    final pending = _openingCapture;
+    if (pending != null) return pending;
+    if (_port.listening || !_current(generation)) return Future.value();
+    return _openingCapture = _openCapture(
+      generation,
+    ).whenComplete(() => _openingCapture = null);
+  }
+
+  Future<void> _openCapture(int generation) async {
     try {
       await _port.startListening();
       if (!_current(generation)) {
@@ -482,13 +569,12 @@ class CallSession extends ChangeNotifier {
       _gate.bindHardwareEchoCancellation(_port.echoCancellationVerified);
     } catch (error) {
       if (_current(generation)) _fail(error);
-    } finally {
-      _openingCapture = false;
     }
   }
 
   void _fail(Object error) {
     _lastError = error.toString();
+    _holdCaptureForPlayback = false;
     _busy = false;
     _acceptResponses = false;
     _turnTimeout?.cancel();

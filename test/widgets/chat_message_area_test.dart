@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,6 +22,45 @@ Widget _app(Widget child) => MaterialApp(
 );
 
 void main() {
+  testWidgets('unsaved recovery text can be copied without invalid mutations', (
+    tester,
+  ) async {
+    final controller = ScrollController();
+    final state = ChatState(readConversation: (_) async => null);
+    final events = StreamController<ChatStreamEvent>();
+    try {
+      state.startStreaming();
+      state.listenToChatStreamForTest(events.stream, 'recovery');
+      events.add(const ChatStreamEvent.contentDelta('received text'));
+      events.add(const ChatStreamEvent.done());
+      unawaited(events.close());
+      await tester.pump();
+      await tester.pumpWidget(
+        _app(
+          ChatMessageArea(
+            chatState: state,
+            scrollController: controller,
+            onChooseCharacter: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final bubble = tester.widget<MessageBubble>(find.byType(MessageBubble));
+      expect(bubble.content, 'received text');
+      expect(bubble.onDelete, isNull);
+      expect(bubble.onRegenerate, isNull);
+      expect(
+        find.widgetWithIcon(ActionChip, Icons.copy_rounded),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
+      state.dispose();
+    }
+  });
+
   testWidgets('completed messages render as bubbles', (tester) async {
     final controller = ScrollController();
     final state = ChatState(

@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:talk2u/l10n/generated/app_localizations.dart';
@@ -179,6 +181,94 @@ class _SettingsPageState extends State<SettingsPage> {
       }
     } finally {
       if (mounted) setState(() => _testingConnection = false);
+    }
+  }
+
+  Future<void> _connectDesktopRuntime() async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+    try {
+      final current = Uri.tryParse(_urlController.text.trim());
+      final base =
+          current != null &&
+              const {'localhost', '127.0.0.1', '::1'}.contains(current.host) &&
+              current.scheme == 'http'
+          ? current
+          : Uri.parse('http://127.0.0.1:8080');
+      final url = base.replace(path: '/v1/models', query: null, fragment: null);
+      final request = await client.getUrl(url);
+      request.followRedirects = false;
+      final response = await request.close().timeout(
+        const Duration(seconds: 5),
+      );
+      if (response.statusCode != 200) {
+        throw HttpException('HTTP ${response.statusCode}');
+      }
+      final bytes = <int>[];
+      await for (final chunk in response.timeout(const Duration(seconds: 5))) {
+        if (bytes.length + chunk.length > 131072) {
+          throw const FormatException('Model list too large');
+        }
+        bytes.addAll(chunk);
+      }
+      final json = jsonDecode(utf8.decode(bytes));
+      final names = (json['data'] as List)
+          .whereType<Map>()
+          .map((m) => m['id'])
+          .whereType<String>()
+          .where((s) => s.trim().isNotEmpty)
+          .toList();
+      if (names.isEmpty) throw const FormatException('No loaded model');
+      if (!mounted) return;
+      final name = names.length == 1
+          ? names.first
+          : await showDialog<String>(
+              context: context,
+              builder: (context) => SimpleDialog(
+                title: Text(AppLocalizations.of(context).chatModelId),
+                children: [
+                  for (final n in names)
+                    SimpleDialogOption(
+                      onPressed: () => Navigator.pop(context, n),
+                      child: Text(n),
+                    ),
+                ],
+              ),
+            );
+      if (!mounted || name == null) return;
+      if (!_providers.any((p) => p.id == 'desktop-model')) {
+        _providers.add(
+          const ProviderProfile(
+            id: 'desktop-model',
+            name: 'llama.cpp',
+            apiUrl: '',
+            chatModel: '',
+            protocol: 'openai',
+            maxOutputTokens: 1024,
+          ),
+        );
+      }
+      _selectProvider('desktop-model');
+      setState(() {
+        _keyController.clear();
+        _thinkingModelController.clear();
+        _enableThinking = false;
+        _urlController.text = Uri(
+          scheme: 'http',
+          host: base.host,
+          port: base.port,
+          path: '/v1/chat/completions',
+        ).toString();
+        _chatModelController.text = name;
+      });
+    } catch (e) {
+      if (mounted) {
+        _showMessage(
+          AppLocalizations.of(context).connectionTestFailed('$e'),
+          isError: true,
+        );
+      }
+    } finally {
+      client.close(force: true);
     }
   }
 
@@ -544,6 +634,15 @@ class _SettingsPageState extends State<SettingsPage> {
                 onSelected: _selectProvider,
               ),
               const SizedBox(height: 20),
+              if ((Platform.isWindows ||
+                      Platform.isLinux ||
+                      Platform.isMacOS) &&
+                  _providers.any((p) => p.id == 'custom'))
+                OutlinedButton.icon(
+                  onPressed: _connectDesktopRuntime,
+                  icon: const Icon(Icons.memory),
+                  label: Text(strings.connectDesktopRuntime),
+                ),
               if (!_selected.isLocal) ...[
                 TextFormField(
                   controller: _keyController,

@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:talk2u/src/rendering/aurora_engine.dart';
+import 'package:talk2u/src/rendering/motion_policy.dart';
 
 /// A slow, theme-tinted light field behind the whole application.
 ///
@@ -56,11 +57,28 @@ class _AuroraBackdropState extends State<AuroraBackdrop> {
   Timer? _debounce;
   bool _rendering = false;
   bool _pending = false;
+  int _generation = 0;
+  AppMotionPolicy _motion = const AppMotionPolicy();
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _scheduleField();
+    _motion = AppMotionPolicy.of(context);
+    if (!_motion.active) {
+      // Retained routes receive a disabled TickerMode once fully covered. They
+      // need neither a repaint subscription nor a texture until visible again.
+      _debounce?.cancel();
+      _debounce = null;
+      _requested = null;
+      _pending = false;
+      _generation++;
+      final previous = _field;
+      _field = null;
+      _imageSignature = null;
+      if (previous != null) _retire(previous);
+    } else {
+      _scheduleField();
+    }
   }
 
   @override
@@ -72,6 +90,7 @@ class _AuroraBackdropState extends State<AuroraBackdrop> {
   }
 
   void _scheduleField() {
+    if (!_motion.active) return;
     final scheme = Theme.of(context).colorScheme;
     final signature = _FieldSignature(
       size: MediaQuery.sizeOf(context),
@@ -82,13 +101,15 @@ class _AuroraBackdropState extends State<AuroraBackdrop> {
       dark: scheme.brightness == Brightness.dark,
     );
     _requested = signature;
-    if (signature == _imageSignature && _field != null) return;
     _debounce?.cancel();
+    _debounce = null;
+    if (signature == _imageSignature && _field != null) return;
     _debounce = Timer(AuroraBackdrop.rasterDebounce, _generateField);
   }
 
   Future<void> _generateField() async {
-    if (!mounted) return;
+    _debounce = null;
+    if (!mounted || !_motion.active) return;
     final requested = _requested;
     if (requested == null || requested == _imageSignature) return;
     if (_rendering) {
@@ -96,25 +117,27 @@ class _AuroraBackdropState extends State<AuroraBackdrop> {
       return;
     }
     _rendering = true;
+    final generation = _generation;
     final image = await _rasterise(requested);
     _rendering = false;
     if (!mounted) {
       image?.dispose();
       return;
     }
-    if (requested != _requested) {
-      // The theme moved while the field was rendering; that render is already
-      // stale, so drop it and let the debounce settle on the new colours.
+    if (!_motion.active ||
+        generation != _generation ||
+        requested != _requested) {
+      // A hidden route or an obsolete theme must not install a late texture.
+      // Still service a newer request whose debounce expired during this render.
       image?.dispose();
-      _pending = false;
-      return;
+    } else {
+      final previous = _field;
+      setState(() {
+        _field = image;
+        _imageSignature = image == null ? null : requested;
+      });
+      if (previous != null) _retire(previous);
     }
-    final previous = _field;
-    setState(() {
-      _field = image;
-      _imageSignature = image == null ? null : requested;
-    });
-    if (previous != null) _retire(previous);
     if (_pending) {
       _pending = false;
       _scheduleField();
@@ -208,9 +231,11 @@ class _AuroraBackdropState extends State<AuroraBackdrop> {
         RepaintBoundary(
           child: CustomPaint(
             isComplex: true,
-            willChange: true,
+            willChange: _motion.animate && clock != null,
             painter: _AuroraPainter(
               clock: clock,
+              animate: _motion.animate,
+              reducedMotion: _motion.reducedMotion,
               image: _field,
               primary: scheme.primary,
               secondary: scheme.secondary,
@@ -265,6 +290,8 @@ class _FieldSignature {
 class _AuroraPainter extends CustomPainter {
   _AuroraPainter({
     required this.clock,
+    required this.animate,
+    required this.reducedMotion,
     required this.image,
     required this.primary,
     required this.secondary,
@@ -272,9 +299,11 @@ class _AuroraPainter extends CustomPainter {
     required this.surface,
     required this.dark,
     required this.veilOpacity,
-  }) : super(repaint: clock);
+  }) : super(repaint: animate ? clock : null);
 
   final AuroraClock? clock;
+  final bool animate;
+  final bool reducedMotion;
   final ui.Image? image;
   final Color primary;
   final Color secondary;
@@ -283,7 +312,7 @@ class _AuroraPainter extends CustomPainter {
   final bool dark;
   final double veilOpacity;
 
-  double get _phase => clock?.phase ?? 0;
+  double get _phase => reducedMotion ? math.pi * 0.6 : clock?.phase ?? 0;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -364,6 +393,8 @@ class _AuroraPainter extends CustomPainter {
   bool shouldRepaint(_AuroraPainter oldDelegate) =>
       oldDelegate.image != image ||
       oldDelegate.clock != clock ||
+      oldDelegate.animate != animate ||
+      oldDelegate.reducedMotion != reducedMotion ||
       oldDelegate.primary != primary ||
       oldDelegate.secondary != secondary ||
       oldDelegate.tertiary != tertiary ||

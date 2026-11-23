@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:talk2u/src/lexicon/song_score.dart';
+import 'dart:collection';
 import 'package:flutter/widgets.dart';
 import 'package:talk2u/src/l10n/app_strings.dart';
 import 'package:talk2u/src/lexicon/speech_cue_lexicon.dart';
@@ -208,7 +210,14 @@ class OfflineSpeechService extends ChangeNotifier
   @override
   Future<void> speak(String text) => _speak(text, toCompletion: false);
 
-  Future<void> _speak(String text, {required bool toCompletion}) async {
+  Future<void> speakReaction(String text, String cue) =>
+      _speak(text, toCompletion: false, cue: cue);
+
+  Future<void> _speak(
+    String text, {
+    required bool toCompletion,
+    String? cue,
+  }) async {
     _stopAnimationTimeline();
     final plan = prepareSpeech(text);
     if (plan.spokenText.isEmpty) {
@@ -222,7 +231,16 @@ class OfflineSpeechService extends ChangeNotifier
     _spokenTextLength = plan.spokenText.length;
     speechEmotion = plan.emotion;
     _selfEcho.rememberSpoken(plan.spokenText);
-    animationCues = inferAnimationCues(text);
+    animationCues = cue == null
+        ? inferAnimationCues(text)
+        : [
+            SpeechAnimationCue(
+              cue: cue,
+              start: 0,
+              end: plan.spokenText.length,
+              priority: 0,
+            ),
+          ];
     animationCue = 'neutral';
     _activeAnimationCueIndex = -1;
     animationCueRevision++;
@@ -247,6 +265,21 @@ class OfflineSpeechService extends ChangeNotifier
   @override
   Future<void> speakToCompletion(String text) =>
       _speak(text, toCompletion: true);
+
+  Future<void> singToCompletion(SongEntry score, {VoidCallback? onStarted}) {
+    _stopAnimationTimeline();
+    _activeAnimationCueIndex = -1;
+    _spokenTextLength = 1;
+    animationCues = const [
+      SpeechAnimationCue(cue: 'sing', start: 0, end: 1, priority: 0),
+    ];
+    animationCue = 'sing';
+    animationCueRevision++;
+    return MossTtsService.instance.singToCompletion(
+      score,
+      onStarted: onStarted,
+    );
+  }
 
   @override
   StreamingReplySpeech beginStreamingSpeech() {
@@ -278,22 +311,26 @@ class OfflineSpeechService extends ChangeNotifier
     notifyListeners();
   }
 
-  void _applyStreamingPlan(String fullReply) {
-    final plan = prepareSpeech(fullReply);
-    if (plan.spokenText.isEmpty) return;
-    _spokenTextLength = plan.spokenText.length;
-    speechEmotion = plan.emotion;
-    _selfEcho.rememberSpoken(plan.spokenText);
-    animationCues = inferAnimationCues(fullReply);
-    animationCue = 'neutral';
-    _activeAnimationCueIndex = -1;
-    animationCueRevision++;
-    notifyListeners();
-  }
-
   Future<void> _speakStream(Stream<String> text) async {
+    final cues = <SpeechAnimationCue>[];
+    animationCues = UnmodifiableListView(cues);
     try {
-      await MossTtsService.instance.speakStream(text, toCompletion: true);
+      await MossTtsService.instance.speakStream(
+        text,
+        toCompletion: true,
+        onSpeakable: (raw, spoken) {
+          for (final cue in inferAnimationCues(raw)) {
+            cues.add(
+              cue.copyWith(
+                start: _spokenTextLength + cue.start,
+                end: _spokenTextLength + cue.end,
+              ),
+            );
+          }
+          _spokenTextLength += spoken.length;
+          _selfEcho.rememberSpoken(spoken);
+        },
+      );
     } catch (error) {
       lastError = error.toString();
       notifyListeners();
@@ -315,7 +352,6 @@ class OfflineSpeechService extends ChangeNotifier
   @override
   Future<void> stopSpeaking() async {
     final active = _activeStreamingReply;
-    _activeStreamingReply = null;
     if (active != null) {
       await active.cancel();
     } else {
@@ -396,7 +432,6 @@ class OfflineSpeechService extends ChangeNotifier
     if (state == AppLifecycleState.resumed) unawaited(initialize());
   }
 
-  @visibleForTesting
   static String inferAnimationCue(String text) {
     final cues = inferAnimationCues(text);
     if (cues.isEmpty) return 'neutral';
@@ -648,7 +683,7 @@ class OfflineSpeechService extends ChangeNotifier
         : _latestSpeechPosition;
     var selectedIndex = -1;
     for (var index = 0; index < animationCues.length; index++) {
-      if (animationCues[index].start > textPosition) break;
+      if (animationCues[index].start > _latestSpeechPosition) break;
       selectedIndex = index;
     }
     if (selectedIndex < 0 && _activeAnimationCueIndex >= 0) return;
@@ -693,7 +728,8 @@ class OfflineSpeechService extends ChangeNotifier
     amplitude = speaking ? moss.playbackAmplitude : 0;
     if (speaking) {
       _activateAnimationCue(
-        (moss.playbackProgress * _spokenTextLength).floor(),
+        moss.streamingTextPosition ??
+            (moss.playbackProgress * _spokenTextLength).floor(),
         force: !wasSpeaking && _activeAnimationCueIndex < 0,
       );
     } else if (!speaking && wasSpeaking) {
@@ -744,6 +780,9 @@ class _OfflineStreamingReply implements StreamingReplySpeech {
       _started = true;
       _owner._beginStreamingPlan();
       _speech = _owner._speakStream(_text.stream);
+      // Synthesis can fail before the model sends its final text delta. Keep
+      // the error on the original future for finish() to report.
+      _speech!.ignore();
     }
     _text.add(text);
   }
@@ -757,8 +796,7 @@ class _OfflineStreamingReply implements StreamingReplySpeech {
       return;
     }
     _closed = true;
-    _owner._applyStreamingPlan(fullReply);
-    await _text.close();
+    unawaited(_text.close());
     if (!_started) {
       _owner._releaseStreamingReply(this);
       return;
@@ -786,8 +824,10 @@ class _OfflineStreamingReply implements StreamingReplySpeech {
 
   @override
   Future<void> cancel() async {
+    if (!identical(_owner._activeStreamingReply, this)) return;
+    _owner._releaseStreamingReply(this);
     _closed = true;
-    if (!_text.isClosed) await _text.close();
+    if (!_text.isClosed) unawaited(_text.close());
     // Stop playback before awaiting the speech future: otherwise cancellation
     // would wait for every already-queued chunk to play first. This path also
     // runs when generation has finished (the text controller is already
@@ -801,6 +841,5 @@ class _OfflineStreamingReply implements StreamingReplySpeech {
         // A cancelled utterance is expected to unwind with an error.
       }
     }
-    _owner._releaseStreamingReply(this);
   }
 }

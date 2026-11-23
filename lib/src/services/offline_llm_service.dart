@@ -266,10 +266,7 @@ class OfflineLlmService extends ChangeNotifier {
 
   /// `auto`, `npu`, `gpu` or `cpu`.
   ///
-  /// `auto` means NPU first, then CPU for an on-device GGUF. The GPU path is an
-  /// explicit diagnostic choice and is never part of the automatic ladder. If
-  /// the NPU session cannot be created, the CPU fallback is opened and the UI
-  /// reports the fallback reason instead of pretending the turn ran on the NPU.
+  /// GGUF auto selection tries HTP, OpenCL, then CPU. QAIRT requires HTP.
   String acceleratorPreference = 'auto';
 
   void _setLastError(String? code, String? message) {
@@ -311,10 +308,7 @@ class OfflineLlmService extends ChangeNotifier {
         .toList(growable: false);
   }
 
-  /// Reasons the NPU candidate was rejected before the current session opened.
-  ///
-  /// Rendered when the active backend is the CPU fallback, so a downgrade is
-  /// visible in the card instead of only in diagnostics.
+  /// Reasons the runtime skipped earlier accelerator candidates.
   List<String> get rejectedAccelerators {
     final raw = runtimeCapabilities['rejectedAccelerators'];
     if (raw is! List) return const [];

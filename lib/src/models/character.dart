@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:talk2u/src/prompts/persona_prompts.dart';
+import 'package:talk2u/src/services/contact_schedule.dart';
 
 enum CharacterGender { male, female, other }
 
@@ -156,6 +157,25 @@ class CharacterStore {
         _characters.add(Character.fromJson(json));
       } catch (_) {}
     }
+    final seeded = File('$dir/.bundled-deepseek-v1');
+    if (!await seeded.exists()) {
+      const preset = Character(
+        id: 'talk2u-deepseek',
+        name: 'DeepSeek',
+        gender: CharacterGender.other,
+        setting: deepSeekDescription,
+        greeting: deepSeekGreeting,
+        live2dModelPath:
+            'asset:///model/Live2d/deepseek/deepseek_l2d/deepseek.model3.json',
+        createdAt: 0,
+        updatedAt: 0,
+      );
+      if (!_characters.any((c) => c.id == preset.id) &&
+          !await File('$dir/${preset.id}.json').exists()) {
+        await save(preset);
+      }
+      await seeded.create();
+    }
     _characters.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     _loaded = true;
   }
@@ -180,6 +200,11 @@ class CharacterStore {
     if (await file.exists()) {
       await file.delete();
     }
+    if (Platform.isAndroid) {
+      ContactSchedule.channel.invokeMethod<void>('forgetCharacter', {
+        'id': id,
+      }).ignore();
+    }
     _characters.removeWhere((c) => c.id == id);
   }
 
@@ -201,8 +226,10 @@ class CharacterStore {
       RegExp(r'[^\w\u4e00-\u9fff]'),
       '_',
     );
-    final filePath =
-        '${exportDir.path}/${safeName}_${character.id.substring(0, 8)}.json';
+    final suffix = String.fromCharCodes(
+      character.id.runes.take(8),
+    ).replaceAll(RegExp(r'[^\w-]'), '_');
+    final filePath = '${exportDir.path}/${safeName}_$suffix.json';
     final json = jsonEncode(character.toJson());
     await File(filePath).writeAsString(json);
     return filePath;
@@ -280,10 +307,15 @@ class CharacterStore {
     try {
       final original = Character.fromJson(json);
       final existing = getById(original.id);
-      if (existing != null) {
+      if (existing != null ||
+          !RegExp(r'^[A-Za-z0-9_-]{1,128}$').hasMatch(original.id)) {
         final now = DateTime.now().millisecondsSinceEpoch;
+        var serial = DateTime.now().microsecondsSinceEpoch;
+        while (getById(serial.toRadixString(36)) != null) {
+          serial++;
+        }
         return original.copyWith(
-          id: '${now}_${original.id.hashCode.abs()}',
+          id: serial.toRadixString(36),
           createdAt: now,
           updatedAt: now,
         );

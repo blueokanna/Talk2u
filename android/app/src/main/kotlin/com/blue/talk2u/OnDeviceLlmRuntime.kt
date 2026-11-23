@@ -45,7 +45,7 @@ import kotlinx.coroutines.runBlocking
  *
  * The accelerator is never assumed. Before a session exists the runtime proves
  * the pieces it needs, and an unsatisfiable request is an error rather than a
- * silent downgrade. The `auto` policy is NPU → CPU for a GGUF (never GPU), and
+ * silent downgrade. The `auto` policy is HTP, then OpenCL, then CPU for GGUF, and
  * it records why each rejected candidate was rejected. The importer only accepts
  * Q4_0/Q8_0 GGUF, so a session that does reach the HTP has every tensor on the
  * NPU; CPU is the explicit fallback when the HTP itself is unavailable.
@@ -111,10 +111,11 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
 
     fun capabilities(): Map<String, Any?> {
         ensureSdk()
-        return diagnostics() + store.status() + mapOf(
+        val installed = store.installed()
+        return diagnostics(installed) + store.status(installed) + mapOf(
             "supported" to true,
             "presets" to ModelPreset.entries.map(::presetMap),
-            "accelerators" to acceleratorReport(),
+            "accelerators" to acceleratorReport(installed?.kind),
         )
     }
 
@@ -201,7 +202,7 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
         val root = paths.model_dir.takeIf(String::isNotBlank)?.let(::File)
             ?: throw IllegalStateException("GenieX returned no bundle directory for $key")
         val artifact = store.adoptHubBundle(preset, key, root)
-        return artifactMap(artifact) + store.status()
+        return store.status(artifact)
     }
 
     fun installGguf(
@@ -211,7 +212,7 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
     ): Map<String, Any?> {
         val artifact = store.installGguf(preset, uri, onProgress)
         close()
-        return artifactMap(artifact) + store.status()
+        return store.status(artifact)
     }
 
     fun installQairtBundle(
@@ -221,7 +222,7 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
     ): Map<String, Any?> {
         val artifact = store.installQairtBundle(preset, uri, onProgress)
         close()
-        return artifactMap(artifact) + store.status()
+        return store.status(artifact)
     }
 
     fun cancelInstall() {
@@ -290,12 +291,9 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
     /**
      * Ordered accelerators worth attempting for [artifact].
      *
-     * `auto` is **NPU first, CPU second**, never GPU. The GPU path remains an
-     * explicit diagnostic request; it is not part of the automatic ladder. If the
-     * NPU candidate fails, the rejection reason is recorded and the CPU session
-     * is opened, so the user still gets an answer and the UI can state that the
-     * fallback happened. A QAIRT bundle has no CPU runtime, so that path has no
-     * fallback and reports the NPU failure instead.
+     * GGUF tries the supported HTP runtime first, then OpenCL and CPU. GPU
+     * availability is checked only when opening it, to avoid mapping an unused
+     * driver on devices that support HTP. QAIRT bundles require the QAIRT NPU.
      */
     private fun plan(artifact: InstalledArtifact, requested: Accelerator?): List<Accelerator> {
         rejectedAccelerators = emptyList()
@@ -341,14 +339,10 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
                 Accelerator.LLAMA_CPU -> listOf(Accelerator.LLAMA_CPU)
                 null -> {
                     val (available, detail) = htpAvailability()
-                    if (available) {
-                        // NPU first; CPU is the only fallback. If the NPU session
-                        // fails during open, buildSessionLocked moves here and
-                        // noteRejected records why.
-                        listOf(Accelerator.LLAMA_NPU, Accelerator.LLAMA_CPU)
-                    } else {
-                        rejectedAccelerators = listOf("NPU: $detail")
-                        listOf(Accelerator.LLAMA_CPU)
+                    buildList {
+                        if (available) add(Accelerator.LLAMA_NPU) else rejectedAccelerators = listOf("NPU: $detail")
+                        add(Accelerator.LLAMA_GPU)
+                        add(Accelerator.LLAMA_CPU)
                     }
                 }
             }
@@ -361,6 +355,10 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
     }
 
     private fun openSession(artifact: InstalledArtifact, accelerator: Accelerator): Session {
+        if (accelerator == Accelerator.LLAMA_GPU) {
+            val (available, detail) = gpuAvailability()
+            check(available) { detail }
+        }
         val runtime = artifact.kind.runtime
         val pluginId = when (runtime) {
             LlmRuntime.QAIRT -> GenieXSdk.PLUGIN_ID_QAIRT
@@ -405,15 +403,19 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
                 .build()
                 .getOrThrow()
         }
-        var npuProbe: GgmlSnapshot? = null
+        val probe = if (accelerator == Accelerator.LLAMA_NPU || accelerator == Accelerator.LLAMA_GPU)
+            GgmlProbe.snapshot(appContext.applicationInfo.nativeLibraryDir) else null
+        if (accelerator == Accelerator.LLAMA_GPU && probe?.openClDevice != true) {
+            runCatching { created.destroy() }
+            error("The loaded GGML runtime did not enumerate an OpenCL device")
+        }
         if (accelerator == Accelerator.LLAMA_NPU) {
             // A created session is not evidence that layers were offloaded. The
             // passive registry probe answers the only question that matters: did
             // ggml actually register its HTP backend in this process? If it did
             // not, llama.cpp has already fallen back to CPU and continuing would
             // hand the user a hot phone while the UI says NPU.
-            val probe = GgmlProbe.snapshot(appContext.applicationInfo.nativeLibraryDir)
-            npuProbe = probe
+            checkNotNull(probe)
             if (probe.loaded && !probe.htpReady) {
                 runCatching { created.destroy() }
                 throw IllegalStateException(
@@ -444,7 +446,7 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
             lastProfile = null
             // destroyLocked clears the previous snapshot; install the one taken
             // for this session afterwards.
-            ggmlSnapshot = npuProbe
+            ggmlSnapshot = probe
         }
         Log.i(
             LOG_TAG,
@@ -556,7 +558,7 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
             // A GGUF NPU session is only "verified" when the HTP backend is
             // actually registered; the registry probe is taken at session open.
             Accelerator.LLAMA_NPU -> ggmlSnapshot?.htpReady == true
-            Accelerator.LLAMA_GPU -> true
+            Accelerator.LLAMA_GPU -> ggmlSnapshot?.openClDevice == true
             Accelerator.LLAMA_CPU, null -> false
         }
         response
@@ -663,12 +665,14 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
 
     // ------------------------------------------------------------ diagnostics
 
-    fun diagnostics(): Map<String, Any?> {
+    fun diagnostics(): Map<String, Any?> = diagnostics(session?.artifact ?: store.installed())
+
+    private fun diagnostics(installed: InstalledArtifact?): Map<String, Any?> {
         val current = session
         val profile = lastProfile
         val (qairtReady, qairtDetail) = qairtNpuAvailability()
         val (htpReady, htpDetail) = htpAvailability()
-        val (gpuReady, gpuDetail) = gpuAvailability()
+        val (gpuReady, gpuDetail) = gpuReport()
         val artifact = current?.artifact
         return mapOf(
             "activeBackend" to current?.accelerator?.backendId,
@@ -678,6 +682,7 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
                     "loaded" to snapshot.loaded,
                     "htpRegistered" to snapshot.htpRegistered,
                     "htpDevice" to snapshot.htpDevice,
+                    "openClDevice" to snapshot.openClDevice,
                     "devices" to snapshot.devices,
                     "error" to snapshot.error,
                 )
@@ -688,7 +693,7 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
             "pluginVersion" to current?.pluginVersion,
             "runtime" to "GenieX",
             "runtimeVersion" to GENIEX_VERSION,
-            "modelId" to (artifact?.preset?.id ?: store.status()["modelId"]),
+            "modelId" to store.modelId(artifact ?: installed),
             "model" to artifact?.preset?.displayName,
             "modelRepo" to artifact?.preset?.huggingFaceRepo,
             "contextSize" to OnDeviceModel.CONTEXT_SIZE,
@@ -729,12 +734,10 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
      * Every accelerator with the reason it is or is not usable for the installed
      * artifact. This is what the settings page renders; nothing here is a guess.
      */
-    private fun acceleratorReport(): List<Map<String, Any?>> {
-        val artifact = store.installed()
-        val kind = artifact?.kind
+    private fun acceleratorReport(kind: ArtifactKind?): List<Map<String, Any?>> {
         val (qairtReady, qairtDetail) = qairtNpuAvailability()
         val (htpReady, htpDetail) = htpAvailability()
-        val (gpuReady, gpuDetail) = gpuAvailability()
+        val (gpuReady, gpuDetail) = gpuReport()
         return listOf(
             mapOf(
                 "id" to Accelerator.QAIRT_NPU.id,
@@ -771,7 +774,7 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
                 "detail" to gpuDetail,
                 "requires" to ArtifactKind.GGUF.id,
                 "usability" to when {
-                    !gpuReady -> gpuDetail
+                    gpuReady != true -> gpuDetail
                     kind != ArtifactKind.GGUF -> "import a GGUF"
                     else -> "ready"
                 },
@@ -837,15 +840,11 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
         result
     }
 
-    /**
-     * The GPU path: the OpenCL driver llama.cpp binds to, plus the ggml OpenCL
-     * backend that comes from the GenieX AAR.
-     *
-     * `System.loadLibrary("OpenCL")` resolves the vendor driver the same way
-     * `libggml-opencl.so` does, so a failure here is a real "no GPU backend"
-     * answer rather than a guess. The result is cached: a failing dlopen throws,
-     * and this probe runs on every capabilities query.
-     */
+    /** A capability read must not map the vendor driver into an idle chat process. */
+    private fun gpuReport(): Pair<Boolean?, String> = gpuCache
+        ?: (null to "OpenCL driver will be checked when opening a GPU session")
+
+    /** Probe the OpenCL driver once, on the first GPU session attempt. */
     private fun gpuAvailability(): Pair<Boolean, String> = gpuCache ?: run {
         val backend = File(appContext.applicationInfo.nativeLibraryDir, "libggml-opencl.so")
         val result = if (!backend.isFile) {
@@ -863,22 +862,6 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
         result
     }
 
-    private fun artifactMap(artifact: InstalledArtifact): Map<String, Any?> = mapOf(
-        "modelReady" to true,
-        "modelBytes" to artifact.bytes,
-        "modelId" to artifact.preset.id,
-        "artifact" to mapOf(
-            "modelId" to artifact.preset.id,
-            "model" to artifact.preset.displayName,
-            "kind" to artifact.kind.id,
-            "runtime" to artifact.kind.runtime.id,
-            "path" to artifact.path.absolutePath,
-            "bytes" to artifact.bytes,
-            "declaredName" to artifact.declaredName,
-            "hubKey" to artifact.hubKey,
-        ) + artifact.detail,
-    )
-
     // ----------------------------------------------------------------- cleanup
 
     /**
@@ -889,7 +872,7 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
      * on disk, so the next turn reloads it.
      */
     fun trim(level: Int) {
-        if (level < android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) return
+        if (!MemoryTrimPolicy.shouldReleaseModels(level)) return
         synchronized(stateLock) {
             if (llm == null) return
             Log.i(LOG_TAG, "trim.release level=$level")
@@ -938,9 +921,9 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
      */
     private fun prepareNativeRuntimeEnvironment() {
         val nativeDirectory = appContext.applicationInfo.nativeLibraryDir
-        if (QnnRuntime.ensureAdspLibraryPath(appContext) == null) return
         runCatching {
             Os.setenv("GENIEX_PLUGIN_PATH", nativeDirectory, true)
+            if (socCode !in Chipset.supported || QnnRuntime.ensureAdspLibraryPath(appContext) == null) return
             Os.setenv(
                 "GGML_HEXAGON_ARCH",
                 BuildConfig.QNN_HTP_ARCH.removePrefix("v"),
@@ -953,7 +936,8 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
         }.onFailure { Log.w(LOG_TAG, "Unable to export the GGML runtime environment", it) }
     }
 
-    private fun ensureSdk() = synchronized(stateLock) {        if (sdkReady) return@synchronized
+    private fun ensureSdk() = synchronized(stateLock) {
+        if (sdkReady) return@synchronized
         prepareNativeRuntimeEnvironment()
         var initError: String? = null
         try {

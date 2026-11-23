@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:talk2u/src/services/moss_tts_service.dart';
+import 'package:talk2u/src/lexicon/song_score.dart';
+import 'package:talk2u/src/services/recording_library.dart';
 
 class _Player extends Fake implements AudioPlayer {
   final completed = StreamController<void>.broadcast();
@@ -50,8 +53,9 @@ Future<void> _until(bool Function() predicate) async {
   fail('Asynchronous condition did not settle');
 }
 
-Future<void> _writeWav(String path) async {
-  final bytes = Uint8List(44 + 960);
+Future<void> _writeWav(String path, {bool voiced = false}) async {
+  final size = voiced ? 24000 : 960;
+  final bytes = Uint8List(44 + size);
   final data = ByteData.sublistView(bytes);
   bytes.setRange(0, 4, 'RIFF'.codeUnits);
   data.setUint32(4, bytes.length - 8, Endian.little);
@@ -65,7 +69,16 @@ Future<void> _writeWav(String path) async {
   data.setUint16(32, 2, Endian.little);
   data.setUint16(34, 16, Endian.little);
   bytes.setRange(36, 40, 'data'.codeUnits);
-  data.setUint32(40, 960, Endian.little);
+  data.setUint32(40, size, Endian.little);
+  if (voiced) {
+    for (var i = 0; i < size ~/ 2; i++) {
+      data.setInt16(
+        44 + i * 2,
+        (8000 * math.sin(2 * math.pi * i / 120)).round(),
+        Endian.little,
+      );
+    }
+  }
   await File(path).writeAsBytes(bytes);
 }
 
@@ -102,7 +115,7 @@ void main() {
               return {'initialized': true};
             case 'synthesize':
               final path = (call.arguments as Map)['outputPath'] as String;
-              await _writeWav(path);
+              await _writeWav(path, voiced: call.arguments['maxFrames'] == 18);
               return {'path': path, 'provider': 'QNN_HTP'};
             default:
               return null;
@@ -131,6 +144,89 @@ void main() {
     expect(service.hardwareRuntimeAvailable, isTrue);
     expect(service.runtimeInitialized, isFalse);
   });
+
+  test(
+    'an imported recording uses its envelope, survives interruption and propagates decoder errors',
+    () async {
+      const recordings = MethodChannel('talk2u/recordings');
+      final file = File('${directory.path}/my-audio');
+      await _writeWav(file.path, voiced: true);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+        recordings,
+        (call) async => {
+          'path': file.path,
+          'envelope': Uint8List.fromList(List.filled(60, 128)),
+        },
+      );
+      addTearDown(() => messenger.setMockMethodCallHandler(recordings, null));
+      const track = RecordedTrack('test', 'My song', 'My artist');
+      for (final broken in [false, true]) {
+        final playing = Completer<void>();
+        final completion = service.singToCompletion(
+          track,
+          onStarted: playing.complete,
+        );
+        final done = expectLater(
+          completion,
+          broken ? throwsStateError : completes,
+        );
+        await playing.future;
+        expect(service.playbackAmplitude, closeTo(128 / 255, .001));
+        if (broken) {
+          player.completed.addError(StateError('codec error'));
+        } else {
+          await service.stopSpeaking();
+        }
+        await done;
+        expect(service.speaking, isFalse);
+        expect(await file.exists(), isTrue);
+      }
+      expect(
+        calls.where((s) => s == 'synthesize' || s == 'initialize'),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'singing reuses the voice across scores and only replays matching audio',
+    () async {
+      Future<String> sing(SongScore score) async {
+        final playing = Completer<void>();
+        final completion = service.singToCompletion(
+          score,
+          onStarted: playing.complete,
+        );
+        await Future.any([playing.future, completion]);
+        expect(playing.isCompleted, isTrue);
+        final path = player.played.last;
+        player.completed.add(null);
+        await completion;
+        return path;
+      }
+
+      final first = await sing(builtInSongs.first);
+      final second = await sing(builtInSongs[1]);
+      expect(await File(first).exists(), isFalse);
+      expect(second, isNot(first));
+      expect(await File(second).length(), 44 + 16320 * 48);
+      expect(await sing(builtInSongs[1]), second);
+      expect(calls.where((c) => c == 'synthesize'), hasLength(1));
+      await service.trimAudioCache();
+      expect(await File(second).exists(), isFalse);
+      await sing(builtInSongs[1]);
+      expect(calls.where((c) => c == 'synthesize'), hasLength(2));
+      await service.selectVoice(
+        MossTtsService.voices
+            .firstWhere((v) => v.id != service.selectedVoice.id)
+            .id,
+      );
+      await sing(builtInSongs[1]);
+      expect(calls.where((c) => c == 'synthesize'), hasLength(3));
+    },
+  );
 
   test('cancel during model initialization cannot start synthesis', () async {
     final loading = Completer<Object?>();

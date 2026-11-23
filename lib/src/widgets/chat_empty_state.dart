@@ -22,46 +22,65 @@ class ChatEmptyState extends StatelessWidget {
           child: ConstrainedBox(
             constraints: BoxConstraints(minHeight: minimumHeight),
             child: Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // Material 3 Expressive gives an empty state one large shape
-                  // instead of a bare glyph; the container carries the colour
-                  // role, the icon stays on-surface.
-                  Container(
-                    width: 88,
-                    height: 88,
-                    decoration: ShapeDecoration(
-                      color: theme.colorScheme.primaryContainer,
-                      shape: AppShapes.surface,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 400),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // Material 3 Expressive gives an empty state one large shape
+                    // instead of a bare glyph; the container carries the colour
+                    // role, the icon stays on-surface.
+                    ExcludeSemantics(
+                      child: Container(
+                        width: 104,
+                        height: 104,
+                        decoration: ShapeDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            colors: [
+                              theme.colorScheme.primaryContainer,
+                              theme.colorScheme.secondaryContainer,
+                            ],
+                          ),
+                          shape: AppShapes.surface.copyWith(
+                            side: BorderSide(
+                              color: theme.colorScheme.outlineVariant,
+                            ),
+                          ),
+                        ),
+                        child: Icon(
+                          Icons.forum_rounded,
+                          size: 44,
+                          color: theme.colorScheme.onPrimaryContainer,
+                        ),
+                      ),
                     ),
-                    child: Icon(
-                      Icons.chat_bubble_outline_rounded,
-                      size: 40,
-                      color: theme.colorScheme.onPrimaryContainer,
+                    const SizedBox(height: 24),
+                    Text(
+                      strings.startNewConversation,
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w500,
+                      ),
+                      textAlign: TextAlign.center,
                     ),
-                  ),
-                  const SizedBox(height: 20),
-                  Text(
-                    strings.startNewConversation,
-                    style: theme.textTheme.titleMedium,
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    strings.startNewConversationHint,
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
+                    const SizedBox(height: 8),
+                    Text(
+                      strings.startNewConversationHint,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                        height: 1.5,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 24),
-                  FilledButton.tonalIcon(
-                    onPressed: onChooseCharacter,
-                    icon: const Icon(Icons.person_add_rounded),
-                    label: Text(strings.chooseCharacter),
-                  ),
-                ],
+                    const SizedBox(height: 24),
+                    FilledButton.tonalIcon(
+                      onPressed: onChooseCharacter,
+                      icon: const Icon(Icons.person_add_rounded),
+                      label: Text(strings.chooseCharacter),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),

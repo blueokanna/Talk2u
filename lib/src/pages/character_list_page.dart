@@ -4,6 +4,7 @@ import 'package:talk2u/l10n/generated/app_localizations.dart';
 import 'package:talk2u/src/models/character.dart';
 import 'package:talk2u/src/pages/character_edit_page.dart';
 import 'package:talk2u/src/theme/app_shapes.dart';
+import 'package:talk2u/src/widgets/action_menu_button.dart';
 import 'package:talk2u/src/widgets/aurora_backdrop.dart';
 
 /// Character library: the plain assistant entry and every saved persona.
@@ -148,28 +149,19 @@ class _CharacterListPageState extends State<CharacterListPage> {
         appBar: AppBar(
           title: Text(strings.charactersTitle),
           actions: [
-            PopupMenuButton<String>(
-              icon: const Icon(Icons.more_vert_rounded),
-              itemBuilder: (_) => [
-                PopupMenuItem(
-                  value: 'import',
-                  child: _MenuRow(
-                    icon: Icons.file_download_rounded,
-                    label: strings.importCharacters,
-                  ),
+            ActionMenuButton(
+              menuChildren: [
+                MenuItemButton(
+                  leadingIcon: const Icon(Icons.file_download_rounded),
+                  onPressed: _importCharacter,
+                  child: Text(strings.importCharacters),
                 ),
-                PopupMenuItem(
-                  value: 'export_all',
-                  child: _MenuRow(
-                    icon: Icons.file_upload_rounded,
-                    label: strings.exportAll,
-                  ),
+                MenuItemButton(
+                  leadingIcon: const Icon(Icons.file_upload_rounded),
+                  onPressed: _exportAllCharacters,
+                  child: Text(strings.exportAll),
                 ),
               ],
-              onSelected: (value) {
-                if (value == 'import') _importCharacter();
-                if (value == 'export_all') _exportAllCharacters();
-              },
             ),
             IconButton(
               icon: const Icon(Icons.add_rounded),
@@ -229,31 +221,6 @@ class _CharacterListPageState extends State<CharacterListPage> {
           ),
         );
       },
-    );
-  }
-}
-
-/// One popup-menu row: leading icon plus label.
-///
-/// A Material 3 menu item is a single 48 dp row. Nesting a [ListTile] inside a
-/// [PopupMenuItem] doubles the padding and pushes the menu past the spec, so the
-/// row is composed directly instead.
-class _MenuRow extends StatelessWidget {
-  const _MenuRow({required this.icon, required this.label, this.color});
-
-  final IconData icon;
-  final String label;
-  final Color? color;
-
-  @override
-  Widget build(BuildContext context) {
-    final effective = color ?? Theme.of(context).colorScheme.onSurface;
-    return Row(
-      children: [
-        Icon(icon, size: 20, color: effective),
-        const SizedBox(width: 12),
-        Text(label, style: TextStyle(color: effective)),
-      ],
     );
   }
 }
@@ -342,40 +309,32 @@ class _CharacterCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  PopupMenuButton<String>(
-                    icon: Icon(
-                      Icons.more_vert_rounded,
-                      color: colors.onSurfaceVariant,
-                    ),
-                    itemBuilder: (_) => [
-                      PopupMenuItem(
-                        value: 'edit',
-                        child: _MenuRow(
-                          icon: Icons.edit_rounded,
-                          label: strings.edit,
-                        ),
+                  ActionMenuButton(
+                    menuChildren: [
+                      MenuItemButton(
+                        leadingIcon: const Icon(Icons.edit_rounded),
+                        onPressed: onEdit,
+                        child: Text(strings.edit),
                       ),
-                      PopupMenuItem(
-                        value: 'export',
-                        child: _MenuRow(
-                          icon: Icons.file_upload_rounded,
-                          label: strings.export,
-                        ),
+                      MenuItemButton(
+                        leadingIcon: const Icon(Icons.file_upload_rounded),
+                        onPressed: onExport == null
+                            ? null
+                            : () => onExport!(character),
+                        child: Text(strings.export),
                       ),
-                      PopupMenuItem(
-                        value: 'delete',
-                        child: _MenuRow(
-                          icon: Icons.delete_rounded,
-                          label: strings.delete,
+                      MenuItemButton(
+                        leadingIcon: Icon(
+                          Icons.delete_rounded,
                           color: colors.error,
+                        ),
+                        onPressed: onDelete,
+                        child: Text(
+                          strings.delete,
+                          style: TextStyle(color: colors.error),
                         ),
                       ),
                     ],
-                    onSelected: (value) {
-                      if (value == 'edit') onEdit?.call();
-                      if (value == 'export') onExport?.call(character);
-                      if (value == 'delete') onDelete?.call();
-                    },
                   ),
                 ],
               ),

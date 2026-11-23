@@ -26,6 +26,85 @@ use jni::sys::jstring;
 
 use crate::api::{chatml, gguf};
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_blue_talk2u_OnDeviceAiNative_deliverContact<'local>(
+    mut unowned: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    directory: JString<'local>,
+    conversation: JString<'local>,
+    event: JString<'local>,
+    text: JString<'local>,
+    occasion: JString<'local>,
+    persona: JString<'local>,
+    language: JString<'local>,
+) -> jstring {
+    use crate::api::{chat_api, conversation_store::ConversationStore, data_models::*};
+    unowned
+        .with_env(|env| -> Result<jstring, BridgeError> {
+            let path = directory.to_string();
+            let store = ConversationStore::new(&path);
+            let id = conversation.to_string();
+            let history = match store.load_conversation(&id) {
+                Ok(conv) => conv.messages,
+                Err(error) => return reply(env, failure(&error.to_string())),
+            };
+            if history
+                .iter()
+                .rev()
+                .take_while(|m| m.role != MessageRole::User)
+                .any(|m| m.model == "companion")
+            {
+                return reply(
+                    env,
+                    serde_json::json!({"ok":true,"delivered":false}).to_string(),
+                );
+            }
+            chat_api::init_app(path);
+            let prompt = chat_api::companion_prompt(
+                Some(id.clone()),
+                persona.to_string(),
+                occasion.to_string(),
+                language.to_string(),
+            );
+            let mut line = text.to_string();
+            if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                && let Ok(draft) =
+                    runtime.block_on(chat_api::draft_companion_line(prompt, String::new()))
+                && !draft.is_empty()
+                && draft.chars().count() <= 280
+                && !draft.contains("<think>")
+                && !history.iter().rev().take(12).any(|m| m.content == draft)
+            {
+                line = draft;
+            }
+            let result = store.deliver_contact(
+                &id,
+                Message {
+                    id: event.to_string(),
+                    role: MessageRole::Assistant,
+                    content: line.clone(),
+                    thinking_content: None,
+                    model: "companion".into(),
+                    timestamp: crate::api::clock::now_millis(),
+                    message_type: MessageType::Say,
+                },
+                &history,
+            );
+            reply(
+                env,
+                match result {
+                    Ok(delivered) => {
+                        serde_json::json!({"ok":true,"delivered":delivered,"text":line}).to_string()
+                    }
+                    Err(e) => failure(&e.to_string()),
+                },
+            )
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
 /// A JNI-level failure that must surface as a Java exception.
 ///
 /// Application failures never use this type: they travel inside the JSON
@@ -180,6 +259,7 @@ mod ggml_probe {
     type RegCount = unsafe extern "C" fn() -> usize;
     type DeviceCount = unsafe extern "C" fn() -> usize;
     type DeviceGet = unsafe extern "C" fn(usize) -> *mut c_void;
+    type DeviceRegistry = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
     type DeviceName = unsafe extern "C" fn(*mut c_void) -> *const c_char;
     type DeviceDescription = unsafe extern "C" fn(*mut c_void) -> *const c_char;
 
@@ -243,6 +323,9 @@ mod ggml_probe {
         let device_count: Option<DeviceCount> = symbol(handle, "ggml_backend_dev_count");
         let device_get: Option<DeviceGet> = symbol(handle, "ggml_backend_dev_get");
         let device_name: Option<DeviceName> = symbol(handle, "ggml_backend_dev_name");
+        let device_registry: Option<DeviceRegistry> =
+            symbol(handle, "ggml_backend_dev_backend_reg");
+        let registry_name: Option<DeviceName> = symbol(handle, "ggml_backend_reg_name");
         let device_description: Option<DeviceDescription> =
             symbol(handle, "ggml_backend_dev_description");
 
@@ -263,6 +346,13 @@ mod ggml_probe {
                 }
                 // SAFETY: `device` came from the registry.
                 let label = device_label(unsafe { name(device) });
+                let backend = device_registry
+                    .zip(registry_name)
+                    .and_then(|(owner, name)| {
+                        // SAFETY: the device and its owning registry belong to this loaded GGML.
+                        let reg = unsafe { owner(device) };
+                        (!reg.is_null()).then(|| device_label(unsafe { name(reg) }))
+                    });
                 let description = device_description
                     .map(|describe| {
                         // SAFETY: same handle contract as `name`.
@@ -271,6 +361,7 @@ mod ggml_probe {
                     .unwrap_or_default();
                 devices.push(serde_json::json!({
                     "name": label,
+                    "backend": backend,
                     "description": description,
                 }));
             }

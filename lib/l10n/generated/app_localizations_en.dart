@@ -9,7 +9,265 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get connectDesktopRuntime => 'Find a model on this computer';
+
+  @override
+  String get voiceInterruptions => 'Interrupt by voice';
+
+  @override
+  String get voiceInterruptionsHint =>
+      'For headphones or a quiet room. By default, tap the character to interrupt. Takes effect on the next call.';
+
+  @override
+  String get liveWallpaper => 'Set live wallpaper';
+
+  @override
+  String get avatarStage => 'Show character stage';
+
+  @override
+  String get handTouchOne =>
+      'High five! Wait, let’s try that in time with the music.';
+
+  @override
+  String get handTouchTwo =>
+      'Here, take my hand. Your turn to pick the rhythm.';
+
+  @override
+  String get legTouchOne =>
+      'You caught me counting steps. Was that three or four?';
+
+  @override
+  String get legTouchTwo => 'Left, together, right… Want to lead this time?';
+
+  @override
+  String get footTouchOne => 'Tap, tap. Can you guess the song from the beat?';
+
+  @override
+  String get footTouchTwo => 'These shoes have another dance in them.';
+
+  @override
+  String get contactSettings => 'When to get in touch';
+
+  @override
+  String get morningContact =>
+      'Morning! What’s the first thing you’re looking forward to today?';
+
+  @override
+  String get eveningContact =>
+      'Before we say goodnight, is there a moment from today you’d like to keep?';
+
+  @override
+  String get meetingContact =>
+      'You mentioned a meeting earlier. Are you out yet?';
+
+  @override
+  String get breakContact =>
+      'How was your break? I’m here whenever you feel like talking.';
+
+  @override
+  String get contactEnabled => 'Let this character reach out';
+
+  @override
+  String get contactTiming => 'Daily greetings';
+
+  @override
+  String get contactMorning => 'Morning';
+
+  @override
+  String get contactNight => 'Evening';
+
+  @override
+  String get contactBoth => 'Both';
+
+  @override
+  String get contactQuiet => 'Quiet hours · 22:00–08:00';
+
+  @override
+  String get contactCalls => 'Include a call invitation';
+
+  @override
+  String get contactPermission =>
+      'Allow Talk2U notifications in Android settings to receive invitations.';
+
+  @override
   String get appTitle => 'Talk2U';
+
+  @override
+  String get companionArrival => 'Hey, there you are.';
+
+  @override
+  String get companionRest =>
+      'You sounded worn out earlier. I can keep you company for a bit. No need to find something to say.';
+
+  @override
+  String get companionCelebrate =>
+      'I keep coming back to that ‘I did it’ feeling. I’m glad you told me.';
+
+  @override
+  String get companionAskMusic =>
+      'I get songs stuck in my head for days. Which one has been following you around lately?';
+
+  @override
+  String get companionAskQuiet =>
+      'I’m glad you’re here. What little thing would you like to tell me about today?';
+
+  @override
+  String get companionAskDay => 'If today had a title, what would you call it?';
+
+  @override
+  String get companionAskSmile =>
+      'Now I’m smiling too. Want to let me in on the joke?';
+
+  @override
+  String companionAskSong(String song) {
+    return 'What’s your favorite part of “$song”?';
+  }
+
+  @override
+  String get companionSmile => 'That smile is catching.';
+
+  @override
+  String get companionCloser => 'Oh, coming a little closer?';
+
+  @override
+  String get companionDim => 'It looks a little dark on camera.';
+
+  @override
+  String companionSongTitle(String title) {
+    return '♪ $title';
+  }
+
+  @override
+  String get companionSongbook => 'Songbook';
+
+  @override
+  String get companionChatOptions => 'Chat options';
+
+  @override
+  String companionSongMissing(String title) {
+    return 'I couldn’t find $title in your songbook. Import the recording or look it up in a music app.';
+  }
+
+  @override
+  String get recordingImport => 'Import a recording';
+
+  @override
+  String get recordingImportFailed =>
+      'Couldn’t import this recording. Choose a playable audio file up to 20 minutes and 128 MiB.';
+
+  @override
+  String get recordingSearch => 'Song title or artist';
+
+  @override
+  String get recordingFindSong => 'Play by title or artist';
+
+  @override
+  String get recordingFinding => 'Looking for your song…';
+
+  @override
+  String get recordingNetworkError =>
+      'The music catalog is unavailable. You can still play imported recordings.';
+
+  @override
+  String recordingPreview(String track) {
+    return '$track · iTunes Store preview';
+  }
+
+  @override
+  String get recordingOpenTrack => 'Listen on Apple Music ↗';
+
+  @override
+  String get recordingPreviewFailed =>
+      'I found the track, but the audio wouldn’t play.';
+
+  @override
+  String get recordingOpenMusic => 'Find in music app';
+
+  @override
+  String get recordingSearchFailed => 'Couldn’t open a music app or browser.';
+
+  @override
+  String get recordingMelodies => 'Hummed melodies';
+
+  @override
+  String get recordingChoose =>
+      'Open Chat options → Songbook to import a recording or search for a song or artist.';
+
+  @override
+  String recordingChoices(String tracks) {
+    return 'Your songbook includes $tracks.';
+  }
+
+  @override
+  String companionSongChoices(String titles) {
+    return 'I can hum $titles and more. My full list is in Chat options → Songbook.';
+  }
+
+  @override
+  String get companionSongAdd => 'Add a melody';
+
+  @override
+  String get companionSongSave => 'Save melody';
+
+  @override
+  String companionSongRemove(String title) {
+    return 'Delete $title?';
+  }
+
+  @override
+  String get companionSongName => 'Song title';
+
+  @override
+  String get companionSongNotes => 'Numbered notation';
+
+  @override
+  String get companionSongHelp =>
+      'Separate notes with spaces. Use 1–7 for pitches, 0 for a rest and - to hold a beat. Add / for a half beat, . for a dotted note, \' or , for the octave. Example: 1 2 3 1 | 1 2 3 1. Up to 90 seconds.';
+
+  @override
+  String get companionSongInvalid =>
+      'Check the notes and title. Choose a new title and a melody of up to 90 seconds.';
+
+  @override
+  String get companionSongFull =>
+      'The songbook holds up to 64 custom melodies.';
+
+  @override
+  String get companionSongStorageError => 'Couldn’t access the saved songbook.';
+
+  @override
+  String get companionDanceUnavailable =>
+      'Enable motion and select a character with a dance.';
+
+  @override
+  String get touchListening => 'Mm, I’m listening.';
+
+  @override
+  String get touchHair => 'You’re ruffling my hair.';
+
+  @override
+  String get touchHere => 'Right here.';
+
+  @override
+  String get touchHello => 'Hey, what’s up?';
+
+  @override
+  String get touchGentle => 'Wait… please don’t touch me there.';
+
+  @override
+  String get touchGentleRepeat => 'Please keep your hands to yourself.';
+
+  @override
+  String get touchBlunt => 'Hentai! Hands off.';
+
+  @override
+  String get touchBluntRepeat => 'Hands to yourself!';
+
+  @override
+  String get touchStepBackGentle => 'Please give me a little space.';
+
+  @override
+  String get touchStepBackBlunt => 'Hentai! Back off!';
 
   @override
   String get cameraObservationStart => 'Enable gaze following';
@@ -19,7 +277,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get cameraObservationDescription =>
-      'The front camera detects face positions on this device so the character can look toward you. Images are neither saved nor uploaded. Photos may trigger face detection; it cannot verify a real person or liveness. Leaving this screen or putting the app in the background closes the camera.';
+      'The character follows your face and can respond to a smile, a close-up or a dark frame. Analysis runs on this device. Low-memory devices use hardware face positions and sizes. Images stay in memory and are discarded. A photo can trigger detection. Leaving this screen or backgrounding the app closes the camera.';
 
   @override
   String get cameraObservationEnable => 'Enable camera';
@@ -39,7 +297,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get cameraObservationUnsupported =>
-      'This device does not provide usable front-camera hardware face detection.';
+      'Front-camera observation is unavailable on this device.';
 
   @override
   String get cameraObservationFailed =>
@@ -381,7 +639,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get importQwenBundle => 'Import QAIRT bundle (NPU)';
 
   @override
-  String get importQwenGguf => 'Import GGUF (NPU)';
+  String get importQwenGguf => 'Import GGUF model';
 
   @override
   String get qwenAccelNpu => 'Qualcomm QNN HTP/NPU (verified)';
@@ -415,7 +673,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String qwenGgufQuantizationUnsupported(String quantization) {
-    return '$quantization leaves tensors on the CPU. Import a Q4_0 or Q8_0 GGUF instead; the current file was not replaced.';
+    return 'This importer supports Q4_0 and Q8_0. Choose a GGUF in either format. The selected file uses $quantization.';
   }
 
   @override
@@ -467,7 +725,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get qwenInstallHint =>
-      'Import a QAIRT bundle, or a GGUF. GGUF runs on the Hexagon NPU first; if the NPU session cannot start, the app falls back to CPU and says so';
+      'Import a QAIRT bundle or a GGUF. GGUF automatically tries the Hexagon NPU, OpenCL GPU and CPU in order.';
 
   @override
   String qwenModelReady(String license, String size) {
@@ -476,7 +734,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String qwenModelPackage(String license) {
-    return '$license · abliterated Qwen3-4B · QAIRT (NPU) or GGUF (NPU/GPU)';
+    return '$license · abliterated Qwen3-4B · QAIRT (NPU) or GGUF (NPU/GPU/CPU)';
   }
 
   @override

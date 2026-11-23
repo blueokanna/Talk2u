@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:talk2u/l10n/generated/app_localizations.dart';
+import 'package:talk2u/src/rendering/motion_policy.dart';
+import 'package:talk2u/src/theme/app_motion.dart';
+import 'package:talk2u/src/theme/app_shapes.dart';
 
 /// The composer at the bottom of the chat.
 ///
-/// It is a Material 3 surface, not a decorated [Container]: the divider, the
-/// filled text field and the send action all come from the theme, so the input
-/// matches every other field in the app and the send button keeps its Material
-/// ink and tap target.
+/// A single Material 3 surface groups voice, text and send actions. The outline
+/// follows focus without rebuilding the text field, and the composer stays at a
+/// readable width on desktop while retaining comfortable mobile tap targets.
 class ChatInput extends StatefulWidget {
   final bool isStreaming;
   final ValueChanged<String> onSend;
@@ -88,81 +90,112 @@ class _ChatInputState extends State<ChatInput> {
     final strings = AppLocalizations.of(context);
 
     return Material(
-      color: theme.colorScheme.surfaceContainerLow,
+      color: theme.colorScheme.surface,
       child: SafeArea(
         top: false,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Divider(height: 1),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 8, 12, 8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  IconButton(
-                    tooltip: widget.voiceEnabled
-                        ? strings.offlineVoiceInput
-                        : strings.offlineVoiceUnavailable,
-                    onPressed:
-                        widget.voiceEnabled &&
-                            (!widget.isStreaming ||
-                                widget.allowVoiceDuringStreaming)
-                        ? widget.onVoiceInput
-                        : null,
-                    icon: Icon(
-                      widget.isListening ? Icons.mic : Icons.mic_none_outlined,
-                      color: widget.isListening
-                          ? theme.colorScheme.error
-                          : null,
-                    ),
+        minimum: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        child: Align(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 840),
+            child: ListenableBuilder(
+              listenable: _focusNode,
+              builder: (context, child) => Material(
+                color: theme.colorScheme.surfaceContainerLow,
+                shape: AppShapes.surface.copyWith(
+                  side: BorderSide(
+                    color: _focusNode.hasFocus
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.outlineVariant,
                   ),
-                  Expanded(
-                    child: TextField(
-                      controller: _controller,
-                      focusNode: _focusNode,
-                      maxLines: widget.maxLines,
-                      minLines: 1,
-                      textInputAction: TextInputAction.newline,
-                      onSubmitted: (_) => _handleSend(),
-                      style: theme.textTheme.bodyMedium,
-                      decoration: InputDecoration(
-                        hintText: widget.isStreaming
-                            ? strings.aiResponding
-                            : strings.messageHint,
-                        filled: true,
-                        fillColor: theme.colorScheme.surfaceContainerHighest,
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 10,
+                ),
+                animationDuration: AppMotionPolicy.of(
+                  context,
+                ).duration(AppMotion.tap),
+                child: child,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    IconButton(
+                      tooltip: widget.voiceEnabled
+                          ? strings.offlineVoiceInput
+                          : strings.offlineVoiceUnavailable,
+                      onPressed:
+                          widget.voiceEnabled &&
+                              (!widget.isStreaming ||
+                                  widget.allowVoiceDuringStreaming)
+                          ? widget.onVoiceInput
+                          : null,
+                      icon: Icon(
+                        widget.isListening
+                            ? Icons.mic
+                            : Icons.mic_none_outlined,
+                        color: widget.isListening
+                            ? theme.colorScheme.error
+                            : null,
+                      ),
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _controller,
+                        focusNode: _focusNode,
+                        maxLines: widget.maxLines,
+                        minLines: 1,
+                        textInputAction: TextInputAction.newline,
+                        onSubmitted: (_) => _handleSend(),
+                        style: theme.textTheme.bodyMedium,
+                        decoration: InputDecoration(
+                          hintText: widget.isStreaming
+                              ? strings.aiResponding
+                              : strings.messageHint,
+                          filled: false,
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          disabledBorder: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 10,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  IconButton.filled(
-                    tooltip: widget.isStreaming
-                        ? strings.stopGenerating
-                        : strings.send,
-                    onPressed: widget.isStreaming
-                        ? widget.onStop
-                        : (_hasText ? _handleSend : null),
-                    icon: Icon(
-                      widget.isStreaming
-                          ? Icons.stop_rounded
-                          : Icons.arrow_upward_rounded,
-                      size: 22,
+                    const SizedBox(width: 6),
+                    IconButton.filled(
+                      tooltip: widget.isStreaming
+                          ? strings.stopGenerating
+                          : strings.send,
+                      onPressed: widget.isStreaming
+                          ? widget.onStop
+                          : (_hasText ? _handleSend : null),
+                      icon: Icon(
+                        widget.isStreaming
+                            ? Icons.stop_rounded
+                            : Icons.arrow_upward_rounded,
+                        size: 22,
+                      ),
+                      style: IconButton.styleFrom(
+                        backgroundColor: widget.isStreaming
+                            ? theme.colorScheme.errorContainer
+                            : theme.colorScheme.primary,
+                        foregroundColor: widget.isStreaming
+                            ? theme.colorScheme.onErrorContainer
+                            : theme.colorScheme.onPrimary,
+                        disabledBackgroundColor: theme.colorScheme.onSurface
+                            .withValues(alpha: 0.12),
+                        disabledForegroundColor: theme.colorScheme.onSurface
+                            .withValues(alpha: 0.38),
+                        minimumSize: const Size(48, 48),
+                      ),
                     ),
-                    style: IconButton.styleFrom(
-                      backgroundColor: theme.colorScheme.primary,
-                      foregroundColor: theme.colorScheme.onPrimary,
-                      fixedSize: const Size(40, 40),
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ],
+          ),
         ),
       ),
     );

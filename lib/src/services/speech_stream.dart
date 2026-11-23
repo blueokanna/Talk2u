@@ -13,12 +13,13 @@ import 'package:talk2u/src/services/speech_text_normalizer.dart';
 /// callback and the synthesis loop run on the Dart isolate, so no locking is
 /// needed and the original text order is preserved.
 class SpeechStreamSegmenter {
-  SpeechStreamSegmenter({this.minimumSentenceRunes = 1})
+  SpeechStreamSegmenter({this.minimumSentenceRunes = 1, this.onSpeakable})
     : assert(minimumSentenceRunes >= 1);
 
   /// Very short sentences are kept. MOSS synthesises `嗯。` correctly and the
   /// user explicitly asked for sentence-level completeness, not a length gate.
   final int minimumSentenceRunes;
+  final void Function(String raw, String spoken)? onSpeakable;
 
   final List<int> _pending = <int>[];
   final _MarkdownFenceGate _fences = _MarkdownFenceGate();
@@ -142,7 +143,10 @@ class SpeechStreamSegmenter {
       RegExp(r'^[。！？!?…，,、；;：:\s]+'),
       '',
     );
-    if (spoken.isNotEmpty) target.add(spoken);
+    if (spoken.isNotEmpty) {
+      target.add(spoken);
+      onSpeakable?.call(raw, spoken);
+    }
   }
 
   /// Index just past the next sentence terminator and its trailing quotes.

@@ -308,6 +308,32 @@ impl ConversationStore {
         })
     }
 
+    #[cfg(any(test, target_os = "android"))]
+    pub(crate) fn deliver_contact(
+        &self,
+        id: &str,
+        message: Message,
+        expected: &[Message],
+    ) -> Result<bool, ChatError> {
+        let _guard = lock_conversations();
+        let mut conv = self.read_conversation(id)?;
+        if conv.messages != expected
+            || conv.messages.iter().any(|item| item.id == message.id)
+            || conv
+                .messages
+                .iter()
+                .rev()
+                .take_while(|m| m.role != MessageRole::User)
+                .any(|m| m.model == "companion")
+        {
+            return Ok(false);
+        }
+        Self::append_message(&mut conv, message);
+        conv.updated_at = crate::api::clock::now_millis();
+        self.write_conversation(&conv)?;
+        Ok(true)
+    }
+
     /// Persist the user turn and capture its prompt in one transaction.
     pub(crate) fn add_user_turn(
         &self,
@@ -331,19 +357,22 @@ impl ConversationStore {
     ) -> Result<bool, ChatError> {
         let _guard = lock_conversations();
         let mut current = self.read_conversation(&expected.id)?;
-        if current.messages != expected.messages
+        if !current.messages.starts_with(&expected.messages)
+            || !current.messages[expected.messages.len()..]
+                .iter()
+                .all(|m| m.role == MessageRole::Assistant && m.model == "companion")
             || current.dialogue_style != expected.dialogue_style
         {
             return Ok(false);
         }
-        let user_index = current
+        let user_index = expected
             .messages
             .iter()
             .rposition(|m| m.role == MessageRole::User);
         let Some(user_index) = user_index else {
             return Ok(false);
         };
-        if let Some(index) = current
+        if let Some(index) = expected
             .messages
             .iter()
             .enumerate()
@@ -354,7 +383,7 @@ impl ConversationStore {
             reply.id = current.messages[index].id.clone();
             current.messages[index] = reply;
         } else {
-            current.messages.push(reply);
+            current.messages.insert(expected.messages.len(), reply);
         }
         current.updated_at = crate::api::clock::now_millis();
         self.write_conversation(&current)?;
@@ -450,6 +479,60 @@ impl ConversationStore {
         let conv = self.load_conversation(conversation_id)?;
         Ok(conv.turn_count)
     }
+
+    /// Recall user statements from recent conversations explicitly assigned to this character.
+    pub(crate) fn character_memories(&self, id: &str, query: &str) -> Vec<MemorySearchResult> {
+        use super::memory_engine::MemoryEngine;
+        use std::collections::HashMap;
+        let path = PathBuf::from(&self.base_path).join("conversation_character_map.json");
+        let Some(owners) = fs::read(path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<HashMap<String, String>>(&b).ok())
+        else {
+            return Vec::new();
+        };
+        let Some(owner) = owners.get(id) else {
+            return Vec::new();
+        };
+        let mut related: Vec<_> = owners
+            .iter()
+            .filter(|(other, who)| other.as_str() != id && *who == owner)
+            .map(|(other, _)| (self.read_summary(other).map_or(0, |s| s.updated_at), other))
+            .collect();
+        related.sort_unstable_by(|a, b| b.cmp(a));
+        let topics = MemoryEngine::extract_active_topics_from_text(query);
+        let mut hits = Vec::new();
+        for (_, other) in related.into_iter().take(4) {
+            let Ok(history) = self.load_conversation(other) else {
+                continue;
+            };
+            for m in history
+                .messages
+                .iter()
+                .rev()
+                .filter(|m| m.role == MessageRole::User)
+                .take(24)
+            {
+                let text: String = m.content.chars().take(360).collect();
+                let score = MemoryEngine::compute_relevance_score(&text, &topics, query);
+                if score >= 0.15 && text.trim() != query.trim() {
+                    hits.push(MemorySearchResult {
+                        summary: text,
+                        relevance_score: score,
+                        core_facts: Vec::new(),
+                    });
+                }
+            }
+        }
+        hits.sort_by(|a, b| {
+            b.relevance_score
+                .total_cmp(&a.relevance_score)
+                .then(a.summary.cmp(&b.summary))
+        });
+        hits.dedup_by(|a, b| a.summary == b.summary);
+        hits.truncate(3);
+        hits
+    }
 }
 
 #[cfg(test)]
@@ -475,6 +558,82 @@ mod tests {
         let conversation = store.create_conversation();
         store.save_conversation(&conversation).unwrap();
         (dir, store, conversation)
+    }
+
+    #[test]
+    fn character_recall_includes_short_chats_and_excludes_other_characters() {
+        let (dir, store, active) = fixture();
+        let prior = store.create_conversation();
+        let unrelated = store.create_conversation();
+        for (conv, statement) in [
+            (&prior, "登山暗号是紫色月亮"),
+            (&unrelated, "登山暗号是粉色月亮"),
+        ] {
+            store.save_conversation(conv).unwrap();
+            store
+                .add_user_turn(&conv.id, message(MessageRole::User, statement))
+                .unwrap();
+        }
+        std::fs::write(
+            dir.path().join("conversation_character_map.json"),
+            serde_json::json!({&active.id:"mao", &prior.id:"mao", &unrelated.id:"deepseek"})
+                .to_string(),
+        )
+        .unwrap();
+        let results = store.character_memories(&active.id, "登山暗号是什么");
+        assert_eq!(
+            results
+                .iter()
+                .map(|m| m.summary.as_str())
+                .collect::<Vec<_>>(),
+            ["登山暗号是紫色月亮"]
+        );
+        assert!(
+            store
+                .character_memories(&unrelated.id, "登山暗号是什么")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn background_delivery_during_generation_preserves_both_messages_once() {
+        let (_dir, store, conv) = fixture();
+        let snapshot = store
+            .add_user_turn(&conv.id, message(MessageRole::User, "hello"))
+            .unwrap();
+        let mut contact = message(MessageRole::Assistant, "good morning");
+        contact.model = "companion".into();
+        assert!(
+            store
+                .deliver_contact(&conv.id, contact.clone(), &snapshot.messages)
+                .unwrap()
+        );
+        assert!(
+            !store
+                .deliver_contact(&conv.id, contact.clone(), &snapshot.messages)
+                .unwrap()
+        );
+        contact.id = uuid::Uuid::new_v4().to_string();
+        let current = store.load_conversation(&conv.id).unwrap();
+        assert!(
+            !store
+                .deliver_contact(&conv.id, contact, &current.messages)
+                .unwrap()
+        );
+        assert!(
+            store
+                .commit_reply(&snapshot, message(MessageRole::Assistant, "hi"))
+                .unwrap()
+        );
+        let saved = store.load_conversation(&conv.id).unwrap();
+        assert_eq!(
+            saved
+                .messages
+                .iter()
+                .map(|m| m.content.as_str())
+                .collect::<Vec<_>>(),
+            ["hello", "hi", "good morning"]
+        );
     }
 
     #[test]

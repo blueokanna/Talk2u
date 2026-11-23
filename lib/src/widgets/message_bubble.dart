@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:talk2u/l10n/generated/app_localizations.dart';
+import 'package:talk2u/src/rendering/motion_policy.dart';
 import 'package:talk2u/src/theme/app_motion.dart';
 import 'package:talk2u/src/theme/app_shapes.dart';
 import 'package:talk2u/src/widgets/thinking_section.dart';
@@ -106,83 +107,54 @@ class _MessageBubbleState extends State<MessageBubble> {
     widget.onEdit?.call(newContent);
   }
 
-  void _showContextMenu(BuildContext context, TapDownDetails details) {
-    final theme = Theme.of(context);
+  List<({Icon icon, String label, VoidCallback run})> _messageActions(
+    BuildContext context,
+  ) {
+    final colors = Theme.of(context).colorScheme;
     final strings = AppLocalizations.of(context);
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
-    final position = RelativeRect.fromRect(
-      details.globalPosition & const Size(1, 1),
-      Offset.zero & overlay.size,
-    );
-
-    final items = <PopupMenuEntry<String>>[];
-    void add(String value, IconData icon, String label, {Color? color}) {
-      items.add(
-        PopupMenuItem(
-          value: value,
-          child: Row(
-            children: [
-              Icon(icon, size: 20, color: color ?? theme.colorScheme.onSurface),
-              const SizedBox(width: 12),
-              Text(label, style: TextStyle(color: color)),
-            ],
-          ),
+    return [
+      if (widget.isUser && widget.onEdit != null)
+        (
+          icon: const Icon(Icons.edit_rounded),
+          label: strings.editAndResend,
+          run: _startEditing,
         ),
-      );
-    }
-
-    add('copy', Icons.copy_rounded, strings.copy);
-    if (widget.isUser && widget.onEdit != null) {
-      add('edit', Icons.edit_rounded, strings.editAndResend);
-    }
-    if (widget.isUser && widget.onRollback != null) {
-      add(
-        'rollback',
-        Icons.undo_rounded,
-        strings.rollback,
-        color: theme.colorScheme.tertiary,
-      );
-    }
-    if (!widget.isUser && widget.onRegenerate != null) {
-      add(
-        'regenerate',
-        Icons.refresh_rounded,
-        strings.regenerate,
-        color: theme.colorScheme.primary,
-      );
-    }
-    if (widget.onDelete != null) {
-      add(
-        'delete',
-        Icons.delete_outline_rounded,
-        strings.delete,
-        color: theme.colorScheme.error,
-      );
-    }
-    if (items.isEmpty) return;
-
-    showMenu<String>(
-      context: context,
-      position: position,
-      shape: AppShapes.overlay,
-      elevation: 3,
-      items: items,
-    ).then((value) {
-      if (!context.mounted) return;
-      switch (value) {
-        case 'copy':
-          _copy(context);
-        case 'edit':
-          _startEditing();
-        case 'rollback':
-          _confirmRollback(context);
-        case 'regenerate':
-          widget.onRegenerate?.call();
-        case 'delete':
-          _confirmDelete(context);
-      }
-    });
+      if (widget.isUser && widget.onRollback != null)
+        (
+          icon: Icon(Icons.undo_rounded, color: colors.tertiary),
+          label: strings.rollback,
+          run: () => _confirmRollback(context),
+        ),
+      if (!widget.isUser && widget.onRegenerate != null)
+        (
+          icon: Icon(Icons.refresh_rounded, color: colors.primary),
+          label: strings.regenerate,
+          run: widget.onRegenerate!,
+        ),
+      if (widget.onDelete != null)
+        (
+          icon: Icon(Icons.delete_outline_rounded, color: colors.error),
+          label: strings.delete,
+          run: () => _confirmDelete(context),
+        ),
+    ];
   }
+
+  Widget _selectionMenu(BuildContext _, EditableTextState editable) =>
+      AdaptiveTextSelectionToolbar.buttonItems(
+        anchors: editable.contextMenuAnchors,
+        buttonItems: [
+          ...editable.contextMenuButtonItems,
+          for (final action in _messageActions(context))
+            ContextMenuButtonItem(
+              label: action.label,
+              onPressed: () {
+                editable.hideToolbar();
+                action.run();
+              },
+            ),
+        ],
+      );
 
   void _copy(BuildContext context) {
     Clipboard.setData(ClipboardData(text: widget.content));
@@ -350,8 +322,11 @@ class _MessageBubbleState extends State<MessageBubble> {
               ),
             ),
             const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            OverflowBar(
+              alignment: MainAxisAlignment.end,
+              overflowAlignment: OverflowBarAlignment.end,
+              spacing: 8,
+              overflowSpacing: 4,
               children: [
                 TextButton(
                   onPressed: _cancelEditing,
@@ -360,7 +335,6 @@ class _MessageBubbleState extends State<MessageBubble> {
                   ),
                   child: Text(strings.cancel),
                 ),
-                const SizedBox(width: 8),
                 FilledButton.icon(
                   onPressed: _submitEdit,
                   icon: const Icon(Icons.send_rounded, size: 16),
@@ -410,6 +384,7 @@ class _MessageBubbleState extends State<MessageBubble> {
     final markdown = MarkdownBody(
       data: widget.content,
       selectable: true,
+      contextMenuBuilder: _selectionMenu,
       styleSheet: MarkdownStyleSheet(
         p: theme.textTheme.bodyMedium?.copyWith(color: textColor, height: 1.5),
         code: theme.textTheme.bodySmall?.copyWith(
@@ -455,11 +430,26 @@ class _MessageBubbleState extends State<MessageBubble> {
         ? theme.colorScheme.onPrimary
         : theme.colorScheme.onSurface;
 
-    return GestureDetector(
-      onSecondaryTapDown: (details) => _showContextMenu(context, details),
-      onLongPressStart: (details) => _showContextMenu(
-        context,
-        TapDownDetails(globalPosition: details.globalPosition),
+    return MenuAnchor(
+      menuChildren: [
+        MenuItemButton(
+          leadingIcon: const Icon(Icons.copy_rounded),
+          onPressed: () => _copy(context),
+          child: Text(strings.copy),
+        ),
+        for (final action in _messageActions(context))
+          MenuItemButton(
+            leadingIcon: action.icon,
+            onPressed: action.run,
+            child: Text(action.label),
+          ),
+      ],
+      builder: (context, controller, child) => GestureDetector(
+        onSecondaryTapDown: (details) =>
+            controller.open(position: details.localPosition),
+        onLongPressStart: (details) =>
+            controller.open(position: details.localPosition),
+        child: child,
       ),
       child: Padding(
         padding: EdgeInsets.only(
@@ -493,6 +483,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                   child: isUser
                       ? SelectableText(
                           widget.content,
+                          contextMenuBuilder: _selectionMenu,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: textColor,
                             height: 1.5,
@@ -515,6 +506,7 @@ class _MessageBubbleState extends State<MessageBubble> {
                       : widget.isStreaming
                       ? SelectableText(
                           widget.content,
+                          contextMenuBuilder: _selectionMenu,
                           style: theme.textTheme.bodyMedium?.copyWith(
                             color: textColor,
                             height: 1.5,
@@ -538,10 +530,16 @@ class _MessageBubbleState extends State<MessageBubble> {
                     const SizedBox(width: 6),
                     SizedBox.square(
                       dimension: 10,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 1.5,
-                        color: theme.colorScheme.primary,
-                      ),
+                      child: AppMotionPolicy.of(context).animate
+                          ? CircularProgressIndicator(
+                              strokeWidth: 1.5,
+                              color: theme.colorScheme.primary,
+                            )
+                          : Icon(
+                              Icons.more_horiz_rounded,
+                              size: 10,
+                              color: theme.colorScheme.primary,
+                            ),
                     ),
                   ],
                 ],
@@ -580,8 +578,8 @@ class _ActionChip extends StatelessWidget {
       avatar: Icon(icon, size: 16, color: color),
       label: Text(label, style: TextStyle(color: color)),
       onPressed: onPressed,
-      visualDensity: VisualDensity.compact,
-      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      visualDensity: VisualDensity.standard,
+      materialTapTargetSize: MaterialTapTargetSize.padded,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
     );
   }

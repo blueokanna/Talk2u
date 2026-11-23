@@ -2,10 +2,50 @@
 
 Talk2U 是一个 Flutter + Rust 的本地角色聊天应用。聊天记录、角色设定、记忆和知识数据保存在本机；模型回复可以来自用户选择的联网 LLM，也可以在 Android 上由端侧 Qwen 模型生成。Android、Windows 和 Linux 默认显示 Live2D 对话界面，对话文字按需展开，文字输入始终可用。Android 语音不依赖系统 TTS/STT：识别使用应用内 sherpa-onnx + SenseVoice INT8，合成使用 MOSS-TTS-Nano + Qualcomm QNN HTP。
 
-> 本文档既是安装说明，也是当前实现边界。请先阅读“能力状态”，再按“Windows 到 Android 真机的最短路径”操作。
+[English](README.en.md) · [Android 构建与安装](#windows-到-android-真机的最短路径) · [硬件与模型](docs/on_device_llm.md)
 
-## Model 内置文件夹开源模型下载链接
-[下载](https://1drv.ms/f/c/716401d0cdd5bd0e/IgDdaEU7EX-mRqR-h47_q-UUAftK4GNb5I9nDv1JGAVG0ik?e=VTbi0P)
+| 毛毛的聊天界面 | DeepSeek 角色舞台 |
+| :---: | :---: |
+| <img src="docs/previews/mao-image.png" width="240" alt="一加 15 手机上毛毛的聊天界面与通话按钮"> | <img src="docs/previews/deepseek-image.png" width="240" alt="一加 15 手机上的 DeepSeek 全身角色舞台"> |
+
+两张图都截自 PLK110。聊天菜单可切换模型、展开角色舞台，或在 Android 系统预览中设置动态壁纸。角色列表中的 DeepSeek 有独立的人设和对话。
+
+## 和角色相处
+
+- **通话与外放。** 默认在角色播报、演唱和播放音乐期间暂停收音。点按角色可立即打断。聊天选项中的「允许语音打断」在下次通话生效，需设备成功启用回声消除。音频结束后自动恢复监听。
+- **点歌和演唱。** 输入「我想要一首The Weekend的歌曲」可搜索 The Weeknd，再说「换一首」或「重播」。离线对话模型也能发起搜索，在线播放需要网络。应用优先请求 GD Studio 主站的公开 API，再试备用站。本地曲库可离线播放，「请唱《小星星》」使用已安装的 MOSS 音色演唱。
+- **主动联系。** 在角色的聊天选项中启用通知，选择早晨、晚上或两次问候，设置夜间免打扰及通话邀请。早晚问候分别安排在当地时间 08:30 和 21:30。「去开会了」安排约两小时后的跟进，提前说「会议结束」会取消提醒。通知打开原会话。Android 可延后闹钟，系统设置中的强行停止会限制投递，需重新打开应用。
+- **桌面本地模型。** 安装适配硬件的 `llama-server` 后运行 `python tools/serve_gguf.py path/to/model.gguf`，在模型设置中连接本机服务并保存。默认端口为 8080。`--device cpu` 可选择 CPU，其他值取自 `llama-server --list-devices`。Windows 已在 RTX A4000 Laptop GPU（CUDA）、Intel UHD 核显（Vulkan）和 Intel i7-11850H CPU 上通过 Talk2U 接口生成并保存回复。MediaTek、Kirin、AMD、Intel NPU 及 Apple Silicon 待对应设备实测。
+- **角色记忆。** 与同一角色重新开聊时，联网和离线回复都可以引用你在其他会话中告诉过它的事情。检索按角色 ID 隔离，从最近四个关联会话各读取最多 24 条用户发言，选出最多三条相关记录。在 PLK110 上给毛毛和 DeepSeek 留下不同的登山暗号后，Huihui Q8_0 在毛毛的新会话里用 NPU 答出了毛毛的暗号。
+
+最近的消息断流恢复、Android 内存策略和聊天动效改进，以及界面预览与验证结果，见 [手机消息接收、内存与界面改进](docs/mobile_reliability.md)。
+
+### PLK110 真机记录
+
+以下是 Android 17 上的设备自动化结果。测试把媒体音量调到 120/160，播放 MOSS 演唱的《小星星》18.72 秒。期间收音保持关闭，未产生转写或误打断，歌曲结束后恢复监听。SenseVoice 识别了预录的点歌语音。应用内成功搜索、播放 The Weeknd 原曲并换歌。GD Studio 的 `.org` 备用接口在此次公开请求中返回 `Invalid request`，备用站实际播放仍待验证。
+
+| 独立测试包的测量场景 | 实测 |
+| --- | ---: |
+| 毛毛舞蹈，连续 240 次帧间隔 | P50 16.59 ms，P95 16.93 ms |
+| 毛毛上传的 RGBA 基础贴图 | 16 MiB |
+| 毛毛舞蹈 / 打开相机时的进程 RSS | 633 / 694 MiB |
+| MOSS 缓存命中起唱 / 播放时的进程 RSS | 5.91 s / 906 MiB |
+
+同一台手机覆盖安装 arm64 正式包后，在聊天页连续三次读取 `dumpsys meminfo`，进程 PSS 为 529.6–536.1 MiB，RSS 为 680.6–688.9 MiB。PSS 按比例计算共享页，RSS 计入进程驻留的所有共享页。这是聊天页快照，推理峰值需单独测量。
+
+两套角色均通过手、腿、脚等七处网格命中检查。系统壁纸预览可切换两个模型，DeepSeek 息屏唤醒后恢复动画。测试涵盖了真实麦克风采帧。真人口述点歌、自然插话、听感与长时间功耗仍待现场测量。
+
+独立测试包验证了两小时会议跟进的调度，并用缩短的等待时间收到了通知。点击已有通知会冷启动应用并显示原会话中的跟进消息。把测试进程的当地时间设在 23 时后，免打扰逻辑保留了同一条提醒的 UUID，将它延至次日 08:00，当夜未发通知。次日 08:00 的实际投递尚待观察。
+
+PLK110 的冷进程测试未能按期投递。Android 曾报告补偿任务执行失败。另一次测试在进程退出后观察了 290 秒，30 秒后应到期的提醒仍处于待发状态。重新打开应用后，原会话收到一条跟进消息，落盘的事件 UUID 仅出现一次，系统也显示了通知。
+
+Windows 设置页通过本机 `/v1/models` 发现并保存了运行中的模型。在 RTX A4000 Laptop 上加载 SmolLM2-135M-Instruct Q4_K_M、上下文 4096、单并发时，llama.cpp 报告 31/31 层在 GPU 上，模型、KV 缓存和计算缓冲分别占 98.93、90.00、17.51 MiB。一次 26 token 生成耗时 55.07 ms。这些分配与速度对应此小模型，4B 模型需要单独测量。
+
+同一小模型在 Intel UHD 核显上也卸载了全部 31 层。Vulkan 报告模型、KV 和计算缓冲分别占 98.87、90.00、17.51 MiB，一次 48 token 解码耗时 657.88 ms。该核显使用共享系统内存。
+
+## 模型下载
+
+语音与本地推理权重单独安装。[下载模型文件](https://1drv.ms/f/c/716401d0cdd5bd0e/IgDdaEU7EX-mRqR-h47_q-UUAftK4GNb5I9nDv1JGAVG0ik?e=VTbi0P)
 
 ## 能力状态
 
@@ -20,9 +60,9 @@ Talk2U 是一个 Flutter + Rust 的本地角色聊天应用。聊天记录、角
 | 自定义 URL | 已实现 | OpenAI-compatible；API Key 可留空，支持 HTTP(S) 完整地址 |
 | 跨平台继续同一对话 | 已实现 | conversation 与供应商解耦，切换供应商不创建新会话 |
 | 本地记忆/知识检索 | 已实现 | Rust 本地文件存储、短期上下文、长期摘要、知识事实检索；system 上下文按 token 预算保留，超长人设从尾部裁剪 |
-| Android 端侧 LLM | 已实现 | 去审查 `huihui-ai/Huihui-Qwen3-4B-Instruct-2507-abliterated` 的编译产物，以及上游 `Qwen/Qwen3-4B-Instruct-2507`（QAIRT w4a16 → NPU，或 GGUF → Hexagon NPU；Q4_0/Q8_0 为纯 HTP）；GenieX SDK 0.3.17，4096 token 窗口内按 token 预算裁剪历史；输出预算由实际 prompt 动态计算（512–3072 token），不再固定占 1024 |
+| Android 端侧 LLM | 已实现 | 上游 Qwen3-4B-Instruct-2507 和 Huihui 衍生模型可通过 QAIRT 或 Q4_0/Q8_0 GGUF 导入。QAIRT 需要匹配的 NPU，GGUF 自动尝试 HTP、OpenCL、CPU。4096 token 窗口按提示词长度留出 512–3072 token 的输出空间 |
 | 离线 STT | 已实现 | Android SM8850 上使用 sherpa-onnx + SenseVoice 2024-07-17 INT8 QNN context，提供 ASR/LID/SER/AED |
-| 持续语音通话 | Android 有条件实现 | `CallSession` 状态机；确认硬件 AEC 后全双工，否则半双工；参考信号双讲检测 + 文本自回音过滤；可语音/点按打断 |
+| 持续语音通话 | Android | 默认播报时暂停收音，点按可打断。手动允许语音打断且 AEC 可用时启用双讲检测与转写过滤 |
 | 重新生成 | 已实现 | 旧回复不进入新 prompt，附带“禁止复用开头/句式/收尾”的显式指令，并以 temperature/top_p 0.95 重新采样；成功后原位替换旧消息 |
 | 空闲资源占用 | 已实现 | 启动只探测 MOSS/QNN 能力，首次朗读才加载 HTP 上下文；无 1 Hz 硬件遥测轮询、无全程 30 ms 流式定时器、非通话模式不自动合成语音；Live2D 在后台、离页或系统要求减少动画时停止持续渲染；流式增量在后台只入缓冲，回前台一次性重绘；`onTrimMemory` 会清空 Flutter 图片缓存与未被播放的合成 WAV，临界时释放 QNN/ORT session |
 | Android/Windows/Linux Live2D | 有条件实现 | Android 使用 Cubism SDK for Native 5 R.5 + C++ + OpenGL ES；Windows 使用 WebView2，Linux 使用 CEF |
@@ -37,7 +77,8 @@ Talk2U 是一个 Flutter + Rust 的本地角色聊天应用。聊天记录、角
 | Android NNAPI 设备诊断 | 已实现 | 枚举设备名、版本、类型和 feature level；CPU 类型不会计为加速设备 |
 | 原生 Vulkan/OpenGL ES 预检 | 已实现 | NDK C++ 真实创建 Vulkan instance/device；失败时真实创建 EGL OpenGL ES 3/2 context |
 | Android Live2D GPU 渲染 | 已实现 | `GLSurfaceView` 托管 Native C++ Cubism renderer，实际使用硬件 OpenGL ES；首帧成功后才报告 ready |
-| Android 前置摄像头视线跟随 | 已实现，需用户主动开启 | Camera2 硬件人脸检测（SIMPLE/FULL 模式）；只读取每帧的人脸包围盒并立即释放，不保存、不上传图像；坐标经屏幕方向与镜像归一化后驱动 Live2D 视线，后台、切页或关闭立即释放摄像头 |
+| Android 前置摄像头视线跟随 | 已实现，需用户主动开启 | ML Kit 在本机估计人脸位置、大小与微笑，低内存设备使用 Camera2 硬件人脸框。角色可看向用户，并对持续出现、靠近、微笑和画面变暗做出回应。后台、切页或关闭时释放摄像头 |
+| 触摸与表演 | 内置毛毛、DeepSeek | 根据当前姿态识别头部、身体、胸部、骨盆、手、腿和脚。文字或通话中可要求跳舞，也可按歌名点播内置旋律和自选简谱，由当前 MOSS 音色哼唱 |
 | 真人/活体识别 | 未实现，且不声称 | 普通 RGB 人脸检测无法区分照片、屏幕或面具；代码中 `livenessVerified` 恒为 `false`，界面只表述“检测到人脸” |
 | 官方 Cubism Native SDK 5 渲染器 | 已集成，需外部 SDK | Gradle/CMake 从 `TALK2U_CUBISM_SDK_ROOT` 使用 Framework 与 Core；Core 不进入 Git 仓库 |
 | Discord | 已实现 | 独立 Rust 轮询桥接进程，共用对话、记忆和供应商层 |
@@ -50,7 +91,7 @@ Talk2U 是一个 Flutter + Rust 的本地角色聊天应用。聊天记录、角
 
 `docs/emotion_aware_rag_paper.tex` 的 AHCA 描述的是上下文层（身份锚定、分层记忆、W-RRF 检索、情绪衰减、多样性调节）。在这之上，本仓库实现了四个此前只存在于设计里的系统级机制，每一个都有可复现的代码路径，而不是概念图：
 
-1. **参考信号锚定的双讲检测（RATT）** — 助手自己合成音频，天然拥有回声参考。用 20 ms 振幅包络 + 180 ms 峰值保持把盲回声路径辨识降级为已知参考检测，从而与设备延迟解耦；再把平台 AEC 的 `enabled` 结果当作能力门控，决定全双工还是半双工。参见 `turn_taking.dart`、`call_session.dart`、`FullDuplexAudioCapture.kt`，推导与评测协议见 [docs/reference_anchored_turn_taking.tex](docs/reference_anchored_turn_taking.tex)。
+1. **参考信号锚定的双讲检测（RATT）。** 打开「允许语音打断」且平台 AEC 成功启用后，检测器以合成音频的 20 ms 振幅包络和 180 ms 峰值保持估计回声，判断播报中是否有人插话。默认外放模式在播报期间暂停收音。[推导与评测协议](docs/reference_anchored_turn_taking.tex)
 2. **反自启动的重生成** — 旧回复被排除在新 prompt 之外（消除 self-priming），旧回复的开头/结尾/段长被写成显式反重复约束，采样温度与 top-p 同时抬高，成功后原位替换消息 ID。这解决的是“重生成等于复读”，而不是“重生成等于再采样一次”。参见 `chat_engine.rs::regenerate_response_with_snapshot`。
 3. **非语言情感转导** — MOSS 的 JNI 没有 emotion 参数，也没有 SSML。这里把 emoji 与 Markdown 结构映射为声码器可正确处理的停顿与标点，同时把同一批符号解析为主导情绪，驱动整段回复的初帧表情；纯 emoji 回复直接跳过合成。参见 `speech_text_normalizer.dart`。
 4. **播放进度锚定的表演时间轴** — 用实际 WAV 的振幅包络作为时间基准，把静音舞台指示、情绪词与 emoji 偏移映射到帧级 Live2D 动作，并在同一情绪家族内轮换等价表演以避免动作重复。参见 `offline_speech_service.dart` 与 `live2d_native_renderer.cpp`。
@@ -401,7 +442,7 @@ http://192.168.1.20:11434/v1/chat/completions
 | 用途 | 平台 | 模型 | 体积 |
 | --- | --- | --- | ---: |
 | 离线对话 | Android，QAIRT | 任一预设编译为 QAIRT w4a16（QnnHtp，4096 context）→ Hexagon NPU | 约 2.5–3.5 GiB |
-| 离线对话 | Android，llama.cpp | 任一权重的 GGUF，但只接受 Q4_0/Q8_0（纯 HTP）；导入器拒绝 K-quant/IQ-quant → Hexagon NPU；`auto` 先 NPU，失败回退 CPU，不走 GPU | 约 2.5–4.3 GiB |
+| 离线对话 | Android，llama.cpp | 两个预设均支持 Q4_0/Q8_0 GGUF，自动尝试 HTP、OpenCL、CPU | 约 2.5–4.3 GiB |
 | 离线 STT | Android SM8850/HTP v81 | SenseVoice 2024-07-17 INT8 QNN 10 秒 context | 162,023,574 B |
 | 离线 TTS | Android SM8850/HTP v81 | MOSS-TTS-Nano 100M QNN 部署包 + Audio Tokenizer | 684.4 MiB（13 文件） |
 
@@ -413,14 +454,13 @@ http://192.168.1.20:11434/v1/chat/completions
 | --- | --- | --- |
 | Android SM8850/SM8750 + QAIRT 包 | GenieX SDK → QAIRT QNN HTP/NPU | 会话以 `ComputeUnitValue.NPU` 创建，且首轮返回 profiling 后才标为已验证 |
 | Android SM8850/SM8750 + GGUF | GenieX SDK → llama.cpp → Hexagon NPU（`ggml-hexagon`） | `compute_unit=npu`（SDK 解析为 `HTP0`）+ `nGpuLayers=-1`；只安装 Q4_0/Q8_0，导入时校验，保证整个图走 HTP |
-| Android + GGUF（无 HTP 后端） | NPU 不可用 → CPU 回退 | `auto` 先尝试 NPU；HTP 未注册时销毁 NPU 会话、记录原因并打开 CPU 会话，界面标注 CPU |
-| 其他 Android SoC | NPU 不可用 → CPU 回退；`cpu`/`gpu` 可显式指定 | 自动路径要求 HTP v81；CPU 会话不会被标为硬件加速 |
+| Android + GGUF | HTP → OpenCL → CPU | `auto` 尝试下一个可打开的后端，记录失败原因及实际采用的后端 |
+| 其他 Android SoC | OpenCL 或 CPU | 取决于厂商驱动和打包的 GGUF 后端，尚待真机验证 |
 | iPhone/iPad | 无端侧 LLM 后端 | 当前接入只覆盖 Android |
-| Windows x64/ARM64 | 无端侧 LLM 后端 | 未实现 DirectML/CUDA/Vulkan/CPU 本地推理，当前只能使用联网平台 |
-| Linux x64/ARM64 | 无端侧 LLM 后端 | 未实现 CUDA/Vulkan/ROCm/CPU 本地推理，当前只能使用联网平台 |
-| macOS | 无端侧 LLM 后端 | 当前只能使用联网平台 |
+| Windows x64 | 本机 llama.cpp | 已用 CUDA 和 Intel CPU 经 Dart/Rust 生成并写盘 |
+| Linux、Windows ARM64、macOS | 本机 llama.cpp | 取决于所安装的 `llama-server` 及其枚举的设备，尚待逐平台实测 |
 
-Android 设置页把两个预设分别列出：上游 `Qwen/Qwen3-4B-Instruct-2507` 保留 AI Hub 下载，两个预设都可以导入 QAIRT 或 GGUF。导入走 Storage Access Framework：`importQairtBundle` 接收 ZIP（`genie_config.json` + context binaries），`importGguf` 接收单个 GGUF。两者都先复制到 `staging/`、校验副本、再原子替换，取消或校验失败不会破坏已安装的产物。校验规则：QAIRT 要求 `QnnHtp`、`w4a16`、4096 context、tokenizer 与 ctx-bin 全部存在且不越界；GGUF 由 Rust 解析头部并要求 `general.architecture=qwen3`，**且 `general.file_type` 必须是 Q4_0 或 Q8_0**。K-quant/IQ-quant 会在导入时被拒绝并说明原因，而不是先让用户装上一个仍会偷偷把张量放到 CPU 的模型。`Huihui-Qwen3-4B-Instruct-2507-abliterated` 在 `mradermacher` 镜像只发布了 Q8_0（4,280,405,792 B）与 K-quant，没有官方 Q4_0；可直接使用 Q8_0，或用 `llama-quantize --allow-requantize --pure` 从它派生纯 Q4_0（2,269,269,792 B，方法见 `docs/on_device_llm.md`）。NPU 会话无法建立时，`auto` 回退 CPU 并标注；失败码为 `qwen3_import_failed` / `qwen3_import_cancelled` / `qwen3_gguf_quantization` / `qwen3_load_failed` / `qwen3_generate_failed`。
+上游 `Qwen/Qwen3-4B-Instruct-2507` 可从 AI Hub 下载。两个预设都可以通过 Android 文件选择器导入 QAIRT ZIP 或 Qwen3 的 Q4_0/Q8_0 GGUF。应用在 `staging/` 校验分词器、权重与配置后替换已安装的模型。Huihui Q8_0 文件为 4,280,405,792 字节。自动模式依次尝试 HTP、OpenCL 与 CPU，诊断页显示实际打开的后端及回退原因。[量化、模型格式与错误码](docs/on_device_llm.md)
 
 提示词不依赖 SDK 的 Jinja 渲染：GenieX 0.3.17 对 Qwen3 包调用 `applyChatTemplate` 会返回空串。ChatML 现在由 Rust 构造（`rust/src/api/chatml.rs`，经 JNI 调用）：`<|im_start|>role\ncontent<|im_end|>\n` 并以 `<|im_start|>assistant\n` 结尾，剥离内容里全部 `<|...|>` 控制标记，提示词上限 1 MiB；回复若泄漏控制标记则直接拒绝。NPU 与 GPU 共用同一实现，因为两者是同一份 Qwen3 权重。流式文本按 50 ms 合并后经 MethodChannel 送回 Flutter，上千 token 的回复只有几十帧，而不是每个 token 复制一次整串。
 
@@ -455,7 +495,7 @@ Android 的 `onTrimMemory` 现在会真正回收 Dart 侧可回收的部分，�
 - 启动时把 `ImageCache` 从 Flutter 默认的 1000 项 / 100 MB 收紧到 64 项 / 32 MB。这个 UI 不加载远程图片，默认上限只会让长会话里的解码位图无限堆积。
 - `test/services/memory_pressure_service_test.dart` 固定缓存上限与"清空图片 + 释放一次音频"的行为。
 
-实测（PLK110，冷启动后静止）：`dumpsys meminfo` 的 TOTAL PSS 约 425 MB，其中 Native Heap 约 110 MB、Unknown 约 135 MB、Other mmap 约 79 MB、`.so` 约 56 MB。静止状态下执行 `adb shell am send-trim-memory com.blue.talk2u RUNNING_LOW` 前后差异小于 1 MB——因为此时并没有解码图片或缓存 WAV 可回收。这个回收通路针对的是长会话与后台压力场景，不应宣称"降低了静止内存"。
+较早版本在 PLK110 冷启动后静止时，`dumpsys meminfo` 的 TOTAL PSS 约 425 MB，其中 Native Heap 约 110 MB、Unknown 约 135 MB、Other mmap 约 79 MB、`.so` 约 56 MB。当时执行 `adb shell am send-trim-memory com.blue.talk2u RUNNING_LOW` 前后差异小于 1 MB。当前交付包的聊天页实测见本文的「PLK110 真机记录」。
 
 QAIRT 2.48 的静态化流程固定 recurrent KV 容量。V81 无法接受 sampler 的 `QNN_CumulativeSum`，因此 sampler 明确使用 ORT CPU；streaming codec 的 QNN 图虽能运行，但在 PLK110 上会产生逐帧累积的嘶哑/噪声，已退回 ORT CPU 以保证音质。原始动态 ONNX 不会直接送入 Android QNN runtime。
 
@@ -715,9 +755,10 @@ Live2D 的“观察”是一个可选的本地能力，不参与对话推理，�
 
 ```text
 Flutter: CameraObservationService (MethodChannel/EventChannel)
-  └─ Android: CameraObservation.kt (Camera2 + 前置 camera 的 SIMPLE/FULL face detect)
-       ├─ 仅在本地 ImageReader 上取人脸包围盒，帧立即释放
-       ├─ 200 ms 节流，输出 status / faceCount / primaryFace(归一化、镜像)
+  └─ Android: Camera2 前置摄像头
+       ├─ 通常选择接近 640×480 的 YUV 帧，用随包 ML Kit 在本机估计人脸位置和微笑概率，从 Y 平面稀疏采样画面亮度
+       ├─ 同时最多分析一帧，按推理耗时调整采样间隔（200–1200 ms），跳过的帧直接释放
+       ├─ 低内存设备或分类器不可用时，使用 Camera2 SIMPLE/FULL 人脸框，每 200 ms 最多更新一次
        └─ 后台、离页、关闭、权限拒绝、销毁时释放 device/session/reader/线程
   └─ Live2dAvatarController.lookAt(x, y) → Native 平滑视线目标（不叠加表演 cue）
 ```
@@ -725,12 +766,18 @@ Flutter: CameraObservationService (MethodChannel/EventChannel)
 几条刻意的设计边界：
 
 - **不做活体识别。** Camera2 的 `STATISTICS_FACE_DETECT_MODE_SIMPLE/FULL` 只能给出“画面里像人脸的区域”。照片、屏幕、海报与面具同样会触发。`CameraObservationState.livenessVerified` 恒为 `false`，界面文案只写“检测到人脸”，不写“真人已确认”。
-- **不保存、不上传。** 取帧只为读取元数据，像素被丢弃；没有截图、没有缓存文件、没有网络上传路径。应用进程退出即无残留。
+- **帧的生命周期。** 分类完成即释放图像，Flutter 只接收人数、最大人脸的归一化位置和面积，以及设备可提供的微笑概率与画面亮度。检测值与图像都不写入聊天记录。
 - **不自动恢复。** 授权弹窗可能触发 Activity pause，此时会安全取消启动，避免“用户点了拒绝却还在开摄像头”。返回应用后需要再次点击。
-- **硬件不支持就说 unsupported。** 没有前置摄像头、没有 `FACE_DETECT` 能力、或 5 秒内拿不到角色元数据时直接返回 `unsupported`，不用软件人脸检测冒充。
+- **设备能力。** Android 标记为低 RAM 或应用堆上限低于 192 MiB 时直接使用硬件路径。软件检测持续无结果时尝试硬件路径，两种方式均不可用时界面显示设备不支持。
 - **与渲染策略一致。** 系统开启“减少动画”时，视线目标仍会更新，但非口型的平滑位移被收紧；离页或后台时 Live2D 与本能力同时停止。
 
 ## Android 应用内离线语音
+
+Android 的聊天和电话都支持按歌名或歌手点播。例如“播放 That Girl by Olly Murs”“播放 The Weeknd 的歌曲”“换一首”“再唱一遍”。应用优先查找已导入的录音，命中即可离线播放整首，角色口型按音频强弱变化。未找到本地歌曲时，会用歌名或歌手查询 iTunes 音乐目录，显示匹配的曲名、歌手及 Apple Music 入口，并在线播放服务提供的试听片段。整曲的在线收听权限取决于音乐服务和地区。没有本地录音时首次说“唱首歌”会查询实时热门曲目。通话在点歌期间暂停收音，结束或点按角色打断后恢复。
+
+在“聊天选项 → 歌单 → 导入歌曲录音”选取音频即可加入本机曲库。单首支持最长 20 分钟、最大 128 MiB，曲名和歌手优先读取文件标签，无标签时可使用 `歌手 - 歌名.mp3` 文件名。音乐录音保留原唱。“简谱哼唱”使用角色的 MOSS 音色，可选内置曲谱，也可保存最多 64 首自定义简谱，每首最长 90 秒。简谱用空格分隔音符，支持休止、延音、半拍、附点和升降音。
+
+说“给我跳一支舞”可观看内置 Mao 的八秒编舞。触摸角色时，反馈取决于当前模型声明的区域。开启自动朗读且语音可用时，角色也会读出触摸台词。
 
 ### SenseVoice STT
 
@@ -750,11 +797,12 @@ Flutter: CameraObservationService (MethodChannel/EventChannel)
 
 连续通话只在 Android 上可用，要求同一设备同时具备可用的 SenseVoice 与 MOSS，并且通话逻辑集中在 `CallSession` 状态机里（idle / listening / thinking / speaking / halted），不再散落在页面布尔量中。
 
-**回声消除是真实能力，不是声明。** 采集走独立通道 `FullDuplexAudioCapture`：`AudioRecord` + `VOICE_COMMUNICATION` 源，把平台 `AcousticEchoCanceler` 附着到真实 audio session，并回读 `enabled` 结果；`NoiseSuppressor`、`AutomaticGainControl` 同样逐个核实。只有确认拿到回声消除，才启用全双工：
+`FullDuplexAudioCapture` 通过 `AudioRecord` 的 `VOICE_COMMUNICATION` 源收音。开始通话时，应用把 `AcousticEchoCanceler` 附着到当前音频会话并读取 `enabled`，再结合用户的通话设置决定何时收音。
 
 | 平台测量结果 | 运行模式 | 播放期间麦克风 |
 | --- | --- | --- |
-| AEC 已附着且 `enabled == true` | 全双工 | 保持开启，可被语音打断 |
+| 默认设置 | 外放保护 | 播报和音乐结束后恢复收音，可点按打断 |
+| 手动允许语音打断且 AEC 已附着、`enabled == true` | 全双工 | 播报可被语音打断，音乐期间暂停收音 |
 | AEC 不可用或被拒 | 半双工 | 关闭，播完再开 |
 
 界面状态栏会显示当前是哪种模式，避免把“设备不支持”误判成“打断失灵”。
@@ -765,7 +813,7 @@ Flutter: CameraObservationService (MethodChannel/EventChannel)
 
 打断路径：
 
-1. 直接开口：能量双讲检测触发，立即停播并回到监听，转写随后进入正常回合。
+1. 开启语音打断后，双讲检测可停止播报并恢复监听，随后处理用户的转写。
 2. 点按 Live2D 或麦克风：停止播放与生成，通话模式下手动收回话轮。
 3. 输入框发送文字：停播并标记“等待回复”，不会在生成期间误开麦克风。
 
@@ -1065,8 +1113,8 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 - 不能宣称 Windows WebView2 或 Linux CEF Web 宿主等同于 Live2D 原生宿主；iOS/macOS 当前没有 Live2D 宿主。
 - 不能仅凭库存在、provider 枚举或 NNAPI 设备枚举宣称 MOSS 已使用 NPU；必须有禁用 CPU EP 回退的真实合成结果 `QNN_HTP`。
 - 不能宣称仓库默认 ONNX Runtime AAR 已包含 QNN EP，不能宣称已直接接入华为 HiAI DDK。
-- 一加 15（PLK110）上已实测的只有：MOSS 部署包导入与校验、MOSS 在 `QNN_HTP(prefill,decode)+ORT_CPU(sampler,codec)` 下的真实合成、Qwen3 在 `geniex-qairt-npu` 下的真实生成与重写。不能据此宣称该机型已完成全部真机验收：16 KB 页（该机为 4096）、听感、温升/功耗、长时通话仍未验证；Mate 10 Pro 未做任何验收。
-- 不能宣称 Windows/Linux 已完成端侧 TTS、持续离线通话或端侧 LLM 硬件加速。
+- 一加 15（PLK110）使用 4096 字节页面。16 KB 页、听感、长时间通话的温升和功耗需分别测量。尚无 Mate 10 Pro 验收数据。
+- 桌面 TTS 与持续离线通话待实现。Windows 本地 LLM 的实测后端为 CUDA 和 CPU。
 - 不能宣称当前文件存储支持多进程或多设备并发写入。
 - 不能宣称摄像头人脸检测等于真人、活体或身份认证；它只是本地的人脸存在与位置检测。
 - 不能宣称仓库自带 Windows/Linux 的 Live2D Web 宿主；`assets/live2d/` 必须由构建者按许可补齐。

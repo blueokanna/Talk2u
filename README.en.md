@@ -4,8 +4,48 @@ Talk2U is a Flutter and Rust character chat application. Conversations, characte
 
 This document describes the implemented behavior and its verification boundary. It does not claim that proprietary accelerators or third-party services work without their licensed runtime, device driver, model support, credentials, and real-device validation. See [README.md](README.md) for the full Chinese guide.
 
-## Download link for the open-source model with built-in folder in the Model folder
-[Download](https://1drv.ms/f/c/716401d0cdd5bd0e/IgDdaEU7EX-mRqR-h47_q-UUAftK4GNb5I9nDv1JGAVG0ik?e=VTbi0P)
+[简体中文](README.md) · [Build requirements](#build-requirements) · [Hardware and models](docs/on_device_llm.md)
+
+| Chat with Mao | DeepSeek on stage |
+| :---: | :---: |
+| <img src="docs/previews/plk110-mao.png" width="240" alt="Mao in the PLK110 chat view with the call controls"> | <img src="docs/previews/plk110-deepseek.png" width="240" alt="The full-length DeepSeek stage on the PLK110"> |
+
+Both screenshots were captured on a PLK110. The chat menu lets you switch avatars, expand the stage and open the Android live wallpaper preview. DeepSeek also has a separate character profile and conversation.
+
+## Using a companion
+
+- **Speakerphone calls.** Capture pauses during replies, songs and music playback by default and resumes afterwards. Tap the avatar to interrupt. To interrupt a spoken reply by voice, enable the option in chat settings before starting the next call. This requires an active Android echo canceller.
+- **Music.** Ask “Play a song by The Weeknd”, then “Play the next song” or “Play it again”. Search also works with an offline chat model selected. Streaming requires a network connection. The app tries the primary GD Studio API and then the secondary site. Imported recordings play locally. Asking the character to sing “Twinkle, Twinkle, Little Star” uses the installed MOSS voice.
+- **Scheduled messages.** Enable contact in the character’s chat options. Choose morning, evening or both, quiet hours and optional call invitations. Greetings are scheduled for 08:30 and 21:30 local time. Saying “I'm heading to a meeting” schedules a follow-up about two hours later. Saying the meeting is over cancels it. Tapping the notification opens the original conversation. Android may defer alarms, and force-stopping the app can suspend delivery until the next launch.
+- **Desktop GGUF.** Install a `llama-server` build for your hardware and run `python tools/serve_gguf.py path/to/model.gguf`. Connect to the local service in model settings and save. The default port is 8080. Pass `--device cpu` or a device reported by `llama-server --list-devices`. On Windows, Talk2U generated and saved replies using an RTX A4000 Laptop GPU (CUDA), Intel UHD Graphics (Vulkan) and an Intel i7-11850H CPU. MediaTek, Kirin, AMD, Intel NPU and Apple Silicon still need device validation.
+- **Character memory.** Online and offline replies can recall earlier conversations with the same character. Retrieval considers up to 24 user messages from each of the four most recent chats assigned to that character and selects up to three relevant excerpts. On the PLK110, Mao and DeepSeek were each given a different hiking password. In a new Mao chat, Huihui Q8_0 answered with Mao’s password on the NPU.
+
+### PLK110 measurements
+
+Device automation on Android 17 played an 18.72-second MOSS rendition of “Twinkle, Twinkle, Little Star” at media volume 120/160. Capture stayed closed during the song and resumed afterwards, with zero transcripts or unintended interruptions. SenseVoice recognized a prerecorded song request. The app also searched, played and changed online tracks by The Weeknd. The `.org` backup API returned `Invalid request` to the public request used in this run. Playback through that backup still needs verification.
+
+| Scenario in the separate test app | Measurement |
+| --- | ---: |
+| Mao dancing, 240 consecutive frame intervals | P50 16.59 ms, P95 16.93 ms |
+| Uploaded RGBA base textures for Mao | 16 MiB |
+| Process RSS during dance / camera observation | 633 / 694 MiB |
+| MOSS cached startup / process RSS during playback | 5.91 s / 906 MiB |
+
+After installing the arm64 release over the existing app on the same phone, three consecutive `dumpsys meminfo` samples on the chat screen gave 529.6–536.1 MiB PSS and 680.6–688.9 MiB RSS. PSS apportions shared pages across processes. RSS counts all resident pages mapped by the process. Peak memory during inference requires a separate measurement.
+
+Both avatars passed mesh hit tests for seven regions including hands, legs and feet. Both rendered in the system wallpaper preview, and DeepSeek resumed animation after the screen woke. The tests captured frames from the physical microphone. Live spoken song requests, natural human interruptions, perceived audio quality and sustained power consumption still need hands-on testing.
+
+The separate test app scheduled the two-hour meeting follow-up and received a notification with a shortened wait. Tapping an existing notification cold-started the app and displayed the follow-up in its original chat. With the test process set to 23:00–23:59 local time, quiet hours preserved the reminder UUID, moved it to 08:00 the next morning and suppressed the overnight notification. Actual 08:00 delivery is unverified.
+
+Cold-process delivery missed its deadline on the PLK110. Android reported a recovery job execution failure in one run. In another, a reminder due in 30 seconds was still pending after 290 seconds with the process closed. Reopening the app posted the notification and saved one follow-up in the original chat. Its event UUID appeared exactly once on disk.
+
+On Windows, the settings page discovered a running model via `/v1/models` and saved it as the selected provider. With SmolLM2-135M-Instruct Q4_K_M, a 4096-token context and a single slot, llama.cpp offloaded 31/31 layers to the RTX A4000 Laptop GPU. Its model, KV and compute buffers used 98.93, 90.00 and 17.51 MiB respectively. One 26-token decode took 55.07 ms. A 4B model requires its own measurements.
+
+The same small model offloaded all 31 layers to Intel UHD Graphics. Vulkan reported 98.87 MiB for the model buffer, 90.00 MiB for KV and 17.51 MiB for compute. One 48-token decode took 657.88 ms. This integrated GPU uses shared system memory.
+
+## Model downloads
+
+Speech and local inference weights are installed separately. [Download model files](https://1drv.ms/f/c/716401d0cdd5bd0e/IgDdaEU7EX-mRqR-h47_q-UUAftK4GNb5I9nDv1JGAVG0ik?e=VTbi0P)
 
 ## Capability Matrix
 
@@ -15,9 +55,9 @@ This document describes the implemented behavior and its verification boundary. 
 | DeepSeek, OpenAI, Kimi, Qwen | Implemented | OpenAI-compatible streaming adapters |
 | Anthropic | Implemented | Messages API headers, request conversion, and Anthropic SSE |
 | Local memory and knowledge | Implemented | Rust local storage, recent context, summaries, and fact retrieval; durable system blocks are kept within a token budget |
-| Android local LLM | Implemented | abliterated `huihui-ai/Huihui-Qwen3-4B-Instruct-2507-abliterated` (imported QAIRT `w4a16` or a Q4_0/Q8_0 GGUF only) and upstream `Qwen/Qwen3-4B-Instruct-2507` (AI Hub pull, or imported) through GenieX SDK 0.3.17; **both artifact formats reach the Hexagon NPU** — QAIRT through its plugin, GGUF through `ggml-hexagon`; `auto` is NPU first with a CPU fallback and never uses the GPU implicitly; 4096-token window budgeted by tokens; the output budget is derived from the actual prompt (512–3072 tokens) instead of a fixed 1024 reservation |
+| Android local LLM | Implemented | Upstream Qwen3 and its Huihui derivative use QAIRT or Q4_0/Q8_0 GGUF. GGUF tries HTP, OpenCL and CPU in order. The 4096-token context reserves 512–3072 tokens for output according to the prompt length |
 | Offline STT | Implemented | sherpa-onnx SenseVoice 2024-07-17 INT8 QNN context on SM8850, preserving ASR/LID/SER/AED results |
-| Continuous voice call | Conditional on Android | `CallSession` state machine; full duplex when the platform confirms hardware AEC, half duplex otherwise; reference-anchored double-talk detection plus lexical self-echo rejection; voice or tap interruption |
+| Continuous voice call | Android | Capture pauses during playback by default. Tap to interrupt. Opt-in voice interruption uses hardware AEC, reference-anchored double-talk detection and transcript filtering |
 | Regenerate | Implemented | The rejected reply is excluded from the new prompt, an explicit anti-repetition directive is added, sampling uses temperature/top_p 0.95, and the old message is replaced in place |
 | Idle resource use | Implemented | Startup only probes MOSS/QNN capability and loads HTP contexts on the first utterance; no 1 Hz telemetry polling, no always-on 30 ms stream timer, no automatic synthesis outside call mode, and Live2D stops continuous rendering in the background, off-screen, or under reduced motion |
 | Android offline TTS | Conditional | MOSS prefill/decode on QNN HTP and sampler/codec on ORT CPU; no system TTS fallback; emoji, Markdown, code, URLs and blank lines are filtered before synthesis |
@@ -25,7 +65,7 @@ This document describes the implemented behavior and its verification boundary. 
 | Live2D | Conditional | Cubism SDK for Native 5 R.5 with C++/OpenGL ES on Android; WebView2 on Windows and CEF on Linux |
 | Live2D semantic cues | Implemented, model-dependent | Context, emoji and silent stage directions select configured motion or expression mappings; equivalent performances rotate within a long reply |
 | Android Live2D GPU rendering | Implemented | Native C++ Cubism OpenGL ES renderer; software GL implementations are rejected and ready follows the first valid frame |
-| Android front-camera gaze following | Implemented, explicit opt-in | Camera2 hardware face detection (SIMPLE/FULL); only each face bounding box is read and the frame is released immediately. Nothing is saved or uploaded, and the normalised mirrored position drives the Live2D gaze |
+| Android front-camera gaze following | Explicit opt-in | On-device ML Kit estimates face position, size and smile probability. Low-memory devices use Camera2 face bounds. The camera closes when the chat is hidden or observation is switched off |
 | Liveness / identity verification | Not implemented and not claimed | RGB face detection cannot tell a person from a photo, screen or mask; `livenessVerified` is always `false` and the UI only says a face was detected |
 | Android NNAPI diagnostics | Implemented | Device name, version, type, and feature level; CPU devices are excluded from accelerator results |
 
@@ -35,7 +75,7 @@ An implemented online provider still requires a valid API key, account quota, re
 
 The AHCA paper in `docs/emotion_aware_rag_paper.tex` covers the context layer (identity anchoring, tiered memory, W-RRF retrieval, emotional decay, diversity regulation). On top of it this repository implements four systems-level mechanisms that are code paths, not diagrams:
 
-1. **Reference-anchored turn taking (RATT).** The agent synthesises its own audio, so it already holds the echo reference. A 20 ms amplitude envelope plus a 180 ms peak-hold turns blind echo-path identification into known-reference detection and removes the device-delay dependency; the measured `enabled` state of the platform `AcousticEchoCanceler` gates full duplex versus half duplex. See `turn_taking.dart`, `call_session.dart`, `FullDuplexAudioCapture.kt`, and [docs/reference_anchored_turn_taking.tex](docs/reference_anchored_turn_taking.tex).
+1. **Reference-anchored turn taking (RATT).** When voice interruption is enabled and Android attaches an active echo canceller, the detector compares microphone energy against the synthesized reply using a 20 ms amplitude envelope and a 180 ms peak hold. The default speakerphone setting pauses capture during playback. [Detector and evaluation protocol](docs/reference_anchored_turn_taking.tex)
 2. **Regeneration without self-priming.** The rejected reply is excluded from the new prompt, its opening/ending/shape become an explicit anti-repetition constraint, temperature and top-p are raised together, and the message id is preserved on success. The point is that regeneration is not resampling: it is a forced divergence from a specific prior output. See `chat_engine.rs::regenerate_response_with_snapshot`.
 3. **Non-verbal affect transduction.** MOSS exposes neither an emotion parameter nor SSML. Emoji and Markdown structure are mapped to pauses and punctuation the vocoder handles correctly, and the same symbols decide the sustained expression for the whole reply; an emoji-only reply skips synthesis. See `speech_text_normalizer.dart`.
 4. **Playback-anchored performance timeline.** The generated WAV envelope is the time base; silent stage directions, emotion words and emoji offsets drive frame-level Live2D cues, with equivalent performances rotating inside an emotion family. See `offline_speech_service.dart` and `live2d_native_renderer.cpp`.
@@ -220,7 +260,7 @@ The implementation is `lib/src/services/speech_stream.dart`, `normal_speech.dart
 - Startup bounds the image cache to 64 entries / 32 MiB instead of Flutter's 1000 / 100 MB default. This UI loads no remote images, so the default only lets decoded bitmaps accumulate in long sessions.
 - `test/services/memory_pressure_service_test.dart` locks both the bound and the "clear images once, release audio once" behaviour.
 
-Measured on PLK110 after a cold start: TOTAL PSS about 425 MB (Native Heap 110 MB, Unknown 135 MB, Other mmap 79 MB, `.so` 56 MB). Sending `adb shell am send-trim-memory com.blue.talk2u RUNNING_LOW` while idle changed PSS by less than 1 MB, because nothing is decoded or cached at that moment. The trim targets long sessions and background pressure; do not claim it lowers idle memory.
+An earlier build on the PLK110 used about 425 MB TOTAL PSS while idle after a cold start (Native Heap 110 MB, Unknown 135 MB, Other mmap 79 MB and `.so` 56 MB). Sending `adb shell am send-trim-memory com.blue.talk2u RUNNING_LOW` changed PSS by less than 1 MB in that run. The PLK110 measurements above include chat-screen samples for the delivered release.
 
 Android uses the same matching ONNX Runtime `1.26.0/API 26` core and QNN Plugin EP `2.4.0` artifacts as the reference project. Gradle enforces fixed SHA-256 values for the ORT core, Plugin EP, and C API header, preventing ABI mixing. QAIRT host libraries and the HTP skel come from a legally installed SDK. Prefill/decode use QNN HTP; sampler/codec use multithreaded ORT CPU and are never reported as NPU work. Physical-device graph execution remains mandatory proof.
 
@@ -278,11 +318,11 @@ Not verified on this hardware: 16 KB page size (the device reports 4096), subjec
 
 The repository does not contain or directly integrate licensed Huawei HiAI DDK binaries. Generic NNAPI is not used as a substitute for Qualcomm QNN, so MOSS is unavailable on the Huawei Mate 10 Pro in the current implementation. NNAPI enumeration remains diagnostic only and is never used as evidence of MOSS hardware execution.
 
-No OnePlus 15 or Huawei Mate 10 Pro real-device pass has been performed in this workspace. The code and build have been verified, but device acceptance requires the checklist below.
+The OnePlus 15 (PLK110, SM8850) has run MOSS synthesis and SenseVoice recognition on the installed speech deployments. Huawei Mate 10 Pro hardware has yet to be tested.
 
 ### Separate Local LLM Path
 
-MOSS acceleration does not accelerate the local Qwen LLM. Two presets are kept: the abliterated derivative `huihui-ai/Huihui-Qwen3-4B-Instruct-2507-abliterated` (safetensors only, so a compiled artifact is imported from a file) and the upstream `Qwen/Qwen3-4B-Instruct-2507` (Qualcomm's QAIRT bundle is still pulled from the AI Hub catalog). The settings card lists both identities separately and marks the installed one, so the hub action installs the upstream checkpoint and the import actions install the preset you pick; a single row can no longer make the hub download look like it installed the derivative. **Both artifact formats reach the Hexagon NPU**: a QAIRT bundle (`QnnHtp`, `w4a16`, 4096-token context) through the QAIRT plugin, and a llama.cpp GGUF through `ggml-hexagon` — GenieX ships `libggml-hexagon.so` plus `libggml-htp-v81.so` and the `npu` alias resolves to `HTP0`, so no QAIRT compilation is needed for the GGUF path. **The GGUF importer accepts only Q4_0 and Q8_0**, the two quants with complete HTP kernels; a K-quant or IQ-quant is rejected at import with the reason, instead of being installed and then quietly leaving tensors on the CPU. `mradermacher/Huihui-Qwen3-4B-Instruct-2507-abliterated-GGUF` publishes Q8_0 (4,280,405,792 B) and K-quants but no official Q4_0, so Q8_0 is directly usable; a pure Q4_0 (2,269,269,792 B) can be derived locally with `llama-quantize --allow-requantize --pure` as documented in `docs/on_device_llm.md`. `auto` is NPU first and then CPU; the GPU path is explicit diagnostics only. At session open a passive Rust probe (`RTLD_NOLOAD` on the already-mapped `libggml.so`) checks that the HTP backend is registered; if it is missing, the NPU session is destroyed, the reason is recorded, and the CPU fallback is opened and labelled CPU. Every install still copies into `staging/`, validates the copy, and only then swaps it into place, so a cancelled import never damages the working artifact. Failures map to `qwen3_import_failed`, `qwen3_import_cancelled`, `qwen3_gguf_quantization`, `qwen3_load_failed`, and `qwen3_generate_failed`. See `docs/on_device_llm.md`.
+MOSS and Qwen use separate sessions. In settings, choose `Qwen/Qwen3-4B-Instruct-2507` for the upstream AI Hub bundle or select `huihui-ai/Huihui-Qwen3-4B-Instruct-2507-abliterated` to import that derivative. QAIRT bundles use QNN HTP with a 4096-token context. The Android GGUF importer accepts Q4_0 and Q8_0. Import first validates the staged file and then replaces the installed model. The Huihui Q8_0 GGUF is 4,280,405,792 bytes. The runtime records backend failures and labels the session used for generation. [Model formats, quantization and diagnostics](docs/on_device_llm.md)
 
 The prompt does not depend on the SDK's Jinja renderer: GenieX 0.3.17 returns an empty `applyChatTemplate` result for Qwen3 bundles. ChatML is now rendered in Rust (`rust/src/api/chatml.rs`) and reached through JNI: `<|im_start|>role\ncontent<|im_end|>\n`, finished with `<|im_start|>assistant\n`, every `<|...|>` span stripped from message content, and a 1 MiB prompt budget. A reply that leaks control tokens is rejected instead of rendered. Streaming text is coalesced to one platform-channel frame every 50 ms, so a multi-thousand-token reply costs tens of frames instead of one whole-string copy per token.
 
@@ -300,7 +340,8 @@ Android recognition always uses the installed SenseVoice INT8 model through sher
 
 | Platform measurement | Mode | Microphone during playback |
 | --- | --- | --- |
-| AEC attached and `enabled == true` | full duplex | stays open, voice interruption enabled |
+| Default settings | protected speakerphone | closed during playback, tap to interrupt |
+| Voice interruption enabled and AEC attached with `enabled == true` | full duplex | spoken replies accept voice interruption, music pauses capture |
 | AEC unavailable or refused | half duplex | closed until playback ends |
 
 The status row states which mode is active, so a device limitation cannot be mistaken for a broken barge-in.
@@ -311,7 +352,7 @@ Energy says *when* to yield, not *whether* the transcript is the user's. A secon
 
 Interruption paths:
 
-1. Start talking: the double-talk detector stops playback immediately and the transcript becomes the next turn.
+1. With voice interruption enabled, sustained user speech can interrupt a spoken reply and start the next turn.
 2. Tap the Live2D area or the mic: playback and generation stop; in call mode the turn is handed back.
 3. Type in the composer: playback stops and the turn is marked as awaiting a reply.
 
@@ -404,13 +445,13 @@ Measured on PLK110 on 2026-11-16: a cold start does not crash; the MOSS ZIP impo
 - Do not claim QNN from an API symbol, library presence, or provider enumeration.
 - Do not claim that the default ONNX Runtime AAR contains QNN EP.
 - Do not claim direct Huawei HiAI DDK integration.
-- Do not claim that OnePlus 15 has passed full device acceptance: only MOSS import/synthesis and Qwen3 generation/regeneration were measured. 16 KB pages (the device reports 4096), audio quality, thermals, battery, and long calls remain unverified. Huawei Mate 10 Pro has had no acceptance run.
+- The PLK110 reports 4096-byte pages. Audio quality, sustained thermals, battery consumption and long calls need separate measurements. Huawei Mate 10 Pro has yet to be tested.
 - Do not label QAIRT/NNAPI enumeration as execution proof.
-- Do not claim Windows/Linux offline TTS, continuous offline calls, or local LLM hardware acceleration.
+- Desktop TTS and continuous offline calls are pending. Windows local LLM measurements cover CUDA and CPU.
 - Do not claim the native Vulkan probe is the actual Live2D renderer; Android currently uses Cubism Native OpenGL ES.
 - Do not claim that Cubism Core is legally bundled with the public repository.
 - Do not claim front-camera face detection proves a real person, liveness or identity; it reports face presence and position only.
 - Do not claim the repository ships a Windows/Linux Live2D Web host; `assets/live2d/` must be supplied under the applicable licence.
 - Do not claim 16 KB page support was validated on hardware; only ELF/ZIP layout checks ran here, on a 4 KB device.
 
-Failures are surfaced as unavailable capabilities or explicit errors. Qwen and MOSS do not fall back to CPU.
+The UI reports backend and deployment errors. The GGUF runtime can fall back to CPU. The QAIRT bundle and the MOSS QNN deployment require compatible HTP hardware.

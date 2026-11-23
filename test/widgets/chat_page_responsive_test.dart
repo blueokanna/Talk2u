@@ -7,7 +7,53 @@ import 'package:talk2u/l10n/generated/app_localizations.dart';
 import 'package:talk2u/src/pages/chat_page.dart';
 import 'package:talk2u/src/state/chat_state.dart';
 
+class _OpeningChat extends ChatState {
+  final questions = <String>[];
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<bool> askCompanionQuestion(String text) async {
+    questions.add(text);
+    return true;
+  }
+}
+
 void main() {
+  for (final typing in [false, true]) {
+    testWidgets('first greeting respects an active composer (typing=$typing)', (
+      tester,
+    ) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      final state = _OpeningChat();
+      try {
+        await tester.pumpWidget(
+          ChangeNotifierProvider<ChatState>.value(
+            value: state,
+            child: const MaterialApp(
+              locale: Locale('en'),
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: ChatPage(),
+            ),
+          ),
+        );
+        await tester.pump();
+        if (typing) {
+          await tester.enterText(find.byType(TextField), 'My first message');
+        }
+        await tester.pump(const Duration(seconds: 9));
+        await tester.pump();
+        expect(state.questions, hasLength(typing ? 0 : 1));
+        if (!typing) expect(find.text(state.questions.single), findsOneWidget);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        state.dispose();
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  }
   final devices = <String, ({Size size, double keyboard})>{
     'HUAWEI Mate 10 Pro': (size: const Size(360, 720), keyboard: 300),
     'OnePlus 15': (size: const Size(424, 924), keyboard: 360),

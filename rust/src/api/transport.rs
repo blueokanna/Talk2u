@@ -1,5 +1,6 @@
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use courierust::courierust_body::Body;
 use courierust::courierust_client::{Client, ClientConfig};
@@ -30,6 +31,7 @@ impl ByteStream {
 
 pub(crate) struct StreamRequest {
     pub url: String,
+    pub desktop_model: bool,
     pub headers: HeaderMap,
     pub body: Vec<u8>,
     pub read_timeout: Duration,
@@ -56,7 +58,7 @@ pub(crate) fn send_buffered(
     body: Vec<u8>,
     read_timeout: Duration,
 ) -> Result<(u16, String), ChatError> {
-    let client = shared_client()?;
+    let client = client_for(url, false)?;
     let request = client.request(url, method).headers(headers);
     // A body-less request must not carry `Content-Length: 0`: some APIs treat a
     // body on `GET` as a malformed request.
@@ -106,13 +108,18 @@ fn drive_request(
     let mut delay = Duration::from_millis(1_000);
     let mut last_error: Option<ChatError> = None;
     for attempt in 0..MAX_ATTEMPTS {
+        if sender.is_closed() {
+            return Ok(());
+        }
         let (emitted, outcome) = attempt_once(&request, sender);
         match outcome {
             Ok(()) => return Ok(()),
             Err(error) => match next_delay(attempt, &error, emitted, delay) {
                 None => return Err(error),
                 Some(wait) => {
-                    std::thread::sleep(wait);
+                    if !wait_for_retry(sender, wait) {
+                        return Ok(());
+                    }
                     delay *= 2;
                     last_error = Some(error);
                 }
@@ -128,7 +135,7 @@ fn attempt_once(
     request: &StreamRequest,
     sender: &mpsc::Sender<Result<Vec<u8>, ChatError>>,
 ) -> (bool, Result<(), ChatError>) {
-    let client = match shared_client() {
+    let client = match client_for(&request.url, request.desktop_model) {
         Ok(client) => client,
         Err(error) => return (false, Err(error)),
     };
@@ -151,39 +158,15 @@ fn attempt_once(
                     false,
                     Err(ChatError::from_http_error(
                         status,
-                        &String::from_utf8_lossy(&bytes),
+                        &String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_ERROR_BODY_BYTES)]),
                     )),
                 );
             }
             (true, send_frame(sender, bytes.to_vec()))
         }
-        Body::Channel(chunks) => {
-            if !is_success(status) {
-                let mut text = String::new();
-                while let Ok(chunk) = chunks.recv() {
-                    let Ok(chunk) = chunk else { break };
-                    if text.len() >= MAX_ERROR_BODY_BYTES {
-                        break;
-                    }
-                    text.push_str(&String::from_utf8_lossy(&chunk));
-                }
-                return (false, Err(ChatError::from_http_error(status, &text)));
-            }
-            let mut emitted = false;
-            while let Ok(chunk) = chunks.recv() {
-                let chunk = match chunk {
-                    Ok(chunk) => chunk,
-                    Err(error) => return (emitted, Err(map_transport_error(error))),
-                };
-                if chunk.is_empty() {
-                    continue;
-                }
-                if let Err(error) = send_frame(sender, chunk.to_vec()) {
-                    return (emitted, Err(error));
-                }
-                emitted = true;
-            }
-            (emitted, Ok(()))
+        Body::Channel(chunks) => consume_chunks(chunks, status, request.read_timeout, sender),
+        Body::Stream(chunks) => {
+            consume_chunks(chunks.into_receiver(), status, request.read_timeout, sender)
         }
         _ => (
             false,
@@ -191,6 +174,91 @@ fn attempt_once(
                 message: "服务器返回了无法读取的响应体".to_string(),
             }),
         ),
+    }
+}
+
+// Poll only to observe cancellation; an idle provider must not retain a blocking
+// worker for the entire provider timeout after its consumer has gone away.
+const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+fn wait_for_retry(sender: &mpsc::Sender<Result<Vec<u8>, ChatError>>, wait: Duration) -> bool {
+    let started = Instant::now();
+    while !sender.is_closed() {
+        let remaining = wait.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return true;
+        }
+        std::thread::sleep(remaining.min(CANCEL_POLL));
+    }
+    false
+}
+
+fn consume_chunks(
+    chunks: Receiver<courierust::courierust_error::Result<courierust::Bytes>>,
+    status: u16,
+    timeout: Duration,
+    sender: &mpsc::Sender<Result<Vec<u8>, ChatError>>,
+) -> (bool, Result<(), ChatError>) {
+    let mut emitted = false;
+    let mut error_body = Vec::new();
+    let mut last_progress = Instant::now();
+    loop {
+        if sender.is_closed() {
+            return (emitted, Ok(()));
+        }
+        let remaining = timeout.saturating_sub(last_progress.elapsed());
+        if remaining.is_zero() {
+            if !is_success(status) {
+                break;
+            }
+            return (
+                emitted,
+                Err(ChatError::NetworkError {
+                    message: "等待服务器响应数据超时，请重试".to_string(),
+                }),
+            );
+        }
+        match chunks.recv_timeout(remaining.min(CANCEL_POLL)) {
+            Ok(Ok(chunk)) => {
+                if chunk.is_empty() {
+                    continue;
+                }
+                last_progress = Instant::now();
+                if !is_success(status) {
+                    let count = chunk.len().min(MAX_ERROR_BODY_BYTES - error_body.len());
+                    error_body.extend_from_slice(&chunk[..count]);
+                    if error_body.len() == MAX_ERROR_BODY_BYTES {
+                        break;
+                    }
+                } else {
+                    if let Err(error) = send_frame(sender, chunk.to_vec()) {
+                        return (emitted, Err(error));
+                    }
+                    emitted = true;
+                    // Time spent waiting for the consumer is not network idleness.
+                    last_progress = Instant::now();
+                }
+            }
+            Ok(Err(error)) => {
+                if is_success(status) {
+                    return (emitted, Err(map_transport_error(error)));
+                }
+                break;
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if is_success(status) {
+        (emitted, Ok(()))
+    } else {
+        (
+            false,
+            Err(ChatError::from_http_error(
+                status,
+                &String::from_utf8_lossy(&error_body),
+            )),
+        )
     }
 }
 
@@ -209,7 +277,25 @@ fn is_success(status: u16) -> bool {
     (200..300).contains(&status)
 }
 
-fn shared_client() -> Result<&'static Client, ChatError> {
+fn client_for(url: &str, desktop_model: bool) -> Result<&'static Client, ChatError> {
+    // Local model servers commonly serve HTTP/1.1 only. Cleartext endpoints
+    // cannot negotiate h2 via TLS ALPN, so use HTTP/1.1 for loopback.
+    if desktop_model
+        && url.starts_with("http://")
+        && let Ok(parsed) = courierust::courierust_http::uri::Url::parse(url)
+        && matches!(
+            parsed.host.as_str(),
+            "localhost" | "127.0.0.1" | "::1" | "[::1]"
+        )
+    {
+        static LOCAL: OnceLock<Client> = OnceLock::new();
+        return Ok(LOCAL.get_or_init(|| {
+            Client::with_config(ClientConfig {
+                http2: false,
+                ..Default::default()
+            })
+        }));
+    }
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     let cached = CLIENT.get_or_init(|| {
         let roots = trust_anchors().map_err(|error| error.to_string())?;
@@ -362,6 +448,84 @@ pub(crate) fn validate_http_url(value: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_body_times_out_after_partial_output_without_replay() {
+        let (upstream, chunks) = std::sync::mpsc::channel();
+        upstream
+            .send(Ok(courierust::Bytes::from_static(b"partial")))
+            .unwrap();
+        let (sender, mut receiver) = mpsc::channel(STREAM_BACKLOG);
+        let (emitted, result) = consume_chunks(chunks, 200, Duration::from_millis(20), &sender);
+        assert!(emitted);
+        let error = result.unwrap_err();
+        assert!(matches!(error, ChatError::NetworkError { .. }));
+        assert_eq!(next_delay(0, &error, emitted, Duration::from_secs(1)), None);
+        assert_eq!(receiver.try_recv().unwrap().unwrap(), b"partial");
+    }
+
+    #[test]
+    fn body_error_after_partial_output_is_propagated() {
+        let (upstream, chunks) = std::sync::mpsc::channel();
+        upstream
+            .send(Ok(courierust::Bytes::from_static(b"partial")))
+            .unwrap();
+        upstream
+            .send(Err(courierust::courierust_error::Error::with_message(
+                ErrorKind::UnexpectedEof,
+                "truncated response",
+            )))
+            .unwrap();
+        let (sender, _receiver) = mpsc::channel(STREAM_BACKLOG);
+        let (emitted, result) = consume_chunks(chunks, 200, Duration::from_secs(1), &sender);
+        assert!(emitted);
+        assert!(matches!(result, Err(ChatError::StreamError { .. })));
+    }
+
+    #[test]
+    fn cancellation_releases_idle_body_and_skips_retry_wait() {
+        let (upstream, chunks) = std::sync::mpsc::channel();
+        let (sender, receiver) = mpsc::channel(STREAM_BACKLOG);
+        let (finished, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let outcome = consume_chunks(chunks, 200, Duration::from_secs(60), &sender);
+            let retry = wait_for_retry(&sender, Duration::from_secs(30));
+            finished.send((outcome, retry)).unwrap();
+        });
+        drop(receiver);
+        let ((emitted, outcome), retry) = result.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(!emitted);
+        assert!(outcome.is_ok());
+        assert!(!retry);
+        worker.join().unwrap();
+        assert!(
+            upstream
+                .send(Ok(courierust::Bytes::from_static(b"late")))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn bounded_error_body_does_not_wait_for_eof() {
+        let (upstream, chunks) = std::sync::mpsc::channel();
+        upstream
+            .send(Ok(courierust::Bytes::from(vec![
+                b'x';
+                MAX_ERROR_BODY_BYTES * 2
+            ])))
+            .unwrap();
+        let (sender, _receiver) = mpsc::channel(STREAM_BACKLOG);
+        let (_, result) = consume_chunks(chunks, 401, Duration::from_secs(60), &sender);
+        assert!(matches!(
+            result,
+            Err(ChatError::ApiError { status: 401, .. })
+        ));
+        assert!(
+            upstream
+                .send(Ok(courierust::Bytes::from_static(b"late")))
+                .is_err()
+        );
+    }
 
     #[test]
     fn accepts_absolute_http_urls() {
@@ -530,6 +694,7 @@ mod tests {
             .expect("serve");
 
         let mut stream = post_stream(StreamRequest {
+            desktop_model: false,
             url: format!("http://{address}/v1/chat/completions"),
             headers: headers_from_pairs([("content-type", "application/json".to_string())])
                 .expect("headers"),

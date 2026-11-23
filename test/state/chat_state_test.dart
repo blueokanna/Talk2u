@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:talk2u/src/rust/api/data_models.dart';
 import 'package:talk2u/src/state/chat_state.dart';
+import 'package:talk2u/src/prompts/offline_prompt.dart';
 
 void main() {
   late ChatState state;
@@ -15,19 +16,128 @@ void main() {
     state.dispose();
   });
 
-  Conversation conversation(String id) => Conversation(
+  Message reply(String id, String content) => Message(
     id: id,
-    title: id,
-    messages: const [],
+    role: MessageRole.assistant,
+    content: content,
     model: 'test',
-    createdAt: 0,
-    updatedAt: 0,
-    dialogueStyle: DialogueStyle.mixed,
-    turnCount: 0,
-    memorySummaries: const [],
+    timestamp: 0,
+    messageType: MessageType.say,
   );
 
+  Conversation conversation(String id, [List<Message> messages = const []]) =>
+      Conversation(
+        id: id,
+        title: id,
+        messages: messages,
+        model: 'test',
+        createdAt: 0,
+        updatedAt: 0,
+        dialogueStyle: DialogueStyle.mixed,
+        turnCount: 0,
+        memorySummaries: const [],
+      );
+
   group('asynchronous turn ownership', () {
+    test(
+      'an opening survives reload, can be answered, and never crosses chats',
+      () async {
+        final write = Completer<bool>();
+        final history = <Message>[];
+        state.dispose();
+        state = ChatState(
+          readConversation: (id) async =>
+              conversation(id, id == 'mao' ? history : []),
+          saveAssistant:
+              ({
+                required conversationId,
+                required content,
+                required model,
+              }) async {
+                history.add(
+                  Message(
+                    id: 'q',
+                    role: MessageRole.assistant,
+                    content: content,
+                    model: model,
+                    timestamp: 0,
+                    messageType: MessageType.say,
+                  ),
+                );
+                return write.future;
+              },
+        );
+        await state.loadConversation('mao');
+        const question = 'Which part of That Girl do you like?';
+        final asking = state.askCompanionQuestion(question);
+        expect(await state.askCompanionQuestion('Another question?'), isFalse);
+        await state.loadConversation('other');
+        write.complete(true);
+        expect(await asking, isFalse);
+        expect(state.messages, isEmpty);
+        await state.loadConversation('mao');
+        expect(state.canAskCompanionQuestion, isFalse);
+        history.add(
+          const Message(
+            id: 'a',
+            role: MessageRole.user,
+            content: 'The chorus!',
+            model: 'test',
+            timestamp: 1,
+            messageType: MessageType.say,
+          ),
+        );
+        await state.loadConversation('mao');
+        expect(state.canAskCompanionQuestion, isTrue);
+        expect(
+          buildOfflinePrompt(state.messages).messages.map((m) => m.content),
+          [question, 'The chorus!'],
+        );
+      },
+    );
+
+    test(
+      'a long character card leaves room for the question and answer on device',
+      () {
+        final card = Message(
+          id: 's',
+          role: MessageRole.system,
+          content: '毛毛${'🎵' * 50000}',
+          model: 'system',
+          timestamp: 0,
+          messageType: MessageType.say,
+        );
+        final answer = const Message(
+          id: 'a',
+          role: MessageRole.user,
+          content: '鼓声。',
+          model: 'test',
+          timestamp: 1,
+          messageType: MessageType.say,
+        );
+        final prompt = buildOfflinePrompt([
+          card,
+          reply('q', '哪一段？'),
+          answer,
+        ], avoidRepeat: '旧回答');
+        expect(prompt.messages.map((m) => m.role), [
+          'system',
+          'assistant',
+          'user',
+          'system',
+        ]);
+        expect(prompt.messages.first.content, startsWith('毛毛'));
+        expect(prompt.messages.first.content, endsWith('🎵'));
+        expect(
+          prompt.messages.first.content.length,
+          lessThan(card.content.length),
+        );
+        expect(prompt.messages[1].content, '哪一段？');
+        expect(prompt.messages[2].content, '鼓声。');
+        expect(prompt.messages.last.content, contains('旧回答'));
+      },
+    );
+
     test('late load cannot replace a newer conversation', () async {
       final oldRead = Completer<Conversation?>();
       state.dispose();
@@ -117,6 +227,148 @@ void main() {
       expect(received.last, isA<ChatStreamEvent_Done>());
     },
   );
+
+  group('terminal stream recovery', () {
+    test('Done retains visible text until the saved reply arrives', () async {
+      final read = Completer<Conversation?>();
+      state.dispose();
+      state = ChatState(readConversation: (_) => read.future);
+      final events = StreamController<ChatStreamEvent>();
+      state.startStreaming();
+      state.listenToChatStreamForTest(events.stream, 'same');
+      final visible = <String>[];
+      state.addListener(() {
+        visible.add(
+          state.isStreaming
+              ? state.currentStreamingContent
+              : state.displayMessages.map((message) => message.content).join(),
+        );
+      });
+      events.add(const ChatStreamEvent.contentDelta('final'));
+      events.add(const ChatStreamEvent.done());
+      await Future<void>.delayed(Duration.zero);
+      expect(state.isStreaming, isTrue);
+      expect(state.currentStreamingContent, 'final');
+      read.complete(conversation('same', [reply('new', 'final')]));
+      await Future<void>.delayed(Duration.zero);
+      expect(state.isStreaming, isFalse);
+      expect(state.completedResponseRevision, 1);
+      expect(visible, isNotEmpty);
+      expect(visible.every((text) => text == 'final'), isTrue);
+      await events.close();
+    });
+
+    test(
+      'transport error after Done cannot supersede its pending read',
+      () async {
+        final read = Completer<Conversation?>();
+        var reads = 0;
+        state.dispose();
+        state = ChatState(
+          readConversation: (_) {
+            reads++;
+            return read.future;
+          },
+        );
+        final events = StreamController<ChatStreamEvent>();
+        state.startStreaming();
+        state.listenToChatStreamForTest(events.stream, 'same');
+        events.add(const ChatStreamEvent.done());
+        events.addError('late transport error');
+        await Future<void>.delayed(Duration.zero);
+        expect(reads, 1);
+        expect(state.errorMessage, isNull);
+        read.complete(conversation('same', [reply('new', 'saved')]));
+        await events.close();
+        expect(state.completedResponseRevision, 1);
+        expect(state.errorMessage, isNull);
+      },
+    );
+
+    for (final throwsRead in [false, true]) {
+      test(
+        'failed terminal read preserves partial text (throws=$throwsRead)',
+        () async {
+          state.dispose();
+          state = ChatState(
+            readConversation: (_) async {
+              if (throwsRead) throw StateError('storage unavailable');
+              return null;
+            },
+          );
+          final events = StreamController<ChatStreamEvent>();
+          state.startStreaming();
+          state.listenToChatStreamForTest(events.stream, 'same');
+          events.add(const ChatStreamEvent.contentDelta('partial'));
+          events.add(const ChatStreamEvent.done());
+          await events.close();
+          expect(state.isStreaming, isFalse);
+          expect(state.displayMessages.single.content, 'partial');
+          expect(state.errorMessage, isNotNull);
+          expect(state.completedResponseRevision, 0);
+        },
+      );
+    }
+
+    for (final savedNewReply in [false, true]) {
+      testWidgets('missing Done requires a new reply (saved=$savedNewReply)', (
+        tester,
+      ) async {
+        var saved = conversation('same', [reply('old', 'old reply')]);
+        state.dispose();
+        state = ChatState(readConversation: (_) async => saved);
+        await state.loadConversation('same');
+        state.startStreaming();
+        final events = StreamController<ChatStreamEvent>();
+        state.listenToChatStreamForTest(events.stream, 'same');
+        if (savedNewReply) {
+          saved = conversation('same', [reply('new', 'new reply')]);
+        }
+        unawaited(events.close());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.pump(const Duration(milliseconds: 700));
+        await tester.pump(const Duration(milliseconds: 1000));
+        expect(state.isStreaming, isFalse);
+        expect(state.completedResponseRevision, savedNewReply ? 1 : 0);
+        expect(state.errorMessage, savedNewReply ? isNull : isNotNull);
+      });
+    }
+
+    test('synchronous response consumer can replace the active turn', () async {
+      final events = StreamController<ChatStreamEvent>();
+      state.startStreaming();
+      state.listenToChatStreamForTest(events.stream, 'same');
+      final subscription = state.responseEvents.listen((_) {
+        state.startStreaming();
+        state.appendStreamingContent('next');
+      });
+      events.add(const ChatStreamEvent.contentDelta('old'));
+      await Future<void>.delayed(Duration.zero);
+      expect(state.currentStreamingContent, 'next');
+      await subscription.cancel();
+      await events.close();
+    });
+
+    test('late error recovery read cannot overwrite the next turn', () async {
+      final read = Completer<Conversation?>();
+      state.dispose();
+      state = ChatState(readConversation: (_) => read.future);
+      final events = StreamController<ChatStreamEvent>();
+      state.startStreaming();
+      state.listenToChatStreamForTest(events.stream, 'same');
+      events.addError('network failure');
+      await Future<void>.delayed(Duration.zero);
+      state.startStreaming();
+      state.appendStreamingContent('next');
+      read.complete(conversation('same', [reply('old', 'old')]));
+      await events.close();
+      expect(state.isStreaming, isTrue);
+      expect(state.currentStreamingContent, 'next');
+      expect(state.errorMessage, isNull);
+      expect(state.completedResponseRevision, 0);
+    });
+  });
 
   group('mobile memory behaviour', () {
     test('streaming deltas keep message views stable', () async {

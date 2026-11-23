@@ -6,6 +6,7 @@ import 'package:talk2u/src/services/offline_llm_service.dart';
 import 'package:talk2u/src/services/sherpa_speech_service.dart';
 import 'package:talk2u/src/theme/app_motion.dart';
 import 'package:talk2u/src/theme/app_shapes.dart';
+import 'package:talk2u/src/widgets/action_menu_button.dart';
 
 /// On-device model management: Qwen3-4B presets, SenseVoice, MOSS-TTS.
 ///
@@ -217,14 +218,11 @@ class _QwenModelCard extends StatelessWidget {
                       icon: const Icon(Icons.pause_circle_outline),
                     )
                   : llm.modelReady
-                  ? PopupMenuButton<String>(
+                  ? ActionMenuButton(
                       tooltip: strings.manageModel,
-                      onSelected: (value) {
-                        if (value == 'delete') onDelete();
-                      },
-                      itemBuilder: (context) => [
-                        PopupMenuItem(
-                          value: 'delete',
+                      menuChildren: [
+                        MenuItemButton(
+                          onPressed: onDelete,
                           child: Text(strings.deleteModel),
                         ),
                       ],
@@ -241,15 +239,10 @@ class _QwenModelCard extends StatelessWidget {
               if (llm.artifactKind == 'gguf')
                 _DetailRow(
                   icon: Icons.straighten,
-                  // The importer admits Q4_0/Q8_0 only, so a GGUF that reaches
-                  // this row has every tensor on the HTP.
-                  label: 'GGUF ${llm.artifactQuantization ?? "unknown"} · HTP',
+                  label: ['GGUF', ?llm.artifactQuantization].join(' '),
                 ),
-              if (llm.usingCpu && llm.rejectedAccelerators.isNotEmpty)
-                _DetailRow(
-                  icon: Icons.warning_amber_outlined,
-                  label: llm.rejectedAccelerators.first,
-                ),
+              for (final reason in llm.rejectedAccelerators)
+                _DetailRow(icon: Icons.warning_amber_outlined, label: reason),
             ],
             const SizedBox(height: 12),
             for (var index = 0; index < presets.length; index++) ...[
@@ -340,7 +333,10 @@ class _PresetRow extends StatelessWidget {
             materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
           )
         else
-          MenuAnchor(
+          ActionMenuButton(
+            icon: Icons.download_outlined,
+            tooltip: strings.installQwen,
+            enabled: !busy,
             menuChildren: [
               if (preset.hasHubBundle)
                 MenuItemButton(
@@ -363,15 +359,6 @@ class _PresetRow extends StatelessWidget {
                 child: Text(strings.importQwenGguf),
               ),
             ],
-            builder: (context, controller, _) => IconButton(
-              tooltip: strings.installQwen,
-              onPressed: busy
-                  ? null
-                  : () => controller.isOpen
-                        ? controller.close()
-                        : controller.open(),
-              icon: const Icon(Icons.download_outlined),
-            ),
           ),
       ],
     );
@@ -448,23 +435,16 @@ class _SenseVoiceModelCard extends StatelessWidget {
                       onPressed: sherpa.deleteAsr,
                       icon: const Icon(Icons.delete_outline),
                     )
-                  : PopupMenuButton<String>(
+                  : ActionMenuButton(
                       tooltip: strings.downloadSenseVoice,
-                      onSelected: (value) {
-                        if (value == 'zip') {
-                          onImportZip();
-                        } else if (value == 'download') {
-                          onDownload();
-                        }
-                      },
-                      icon: const Icon(Icons.download_outlined),
-                      itemBuilder: (context) => [
-                        PopupMenuItem(
-                          value: 'zip',
+                      icon: Icons.download_outlined,
+                      menuChildren: [
+                        MenuItemButton(
+                          onPressed: onImportZip,
                           child: Text(strings.importSherpaZip),
                         ),
-                        PopupMenuItem(
-                          value: 'download',
+                        MenuItemButton(
+                          onPressed: onDownload,
                           child: Text(strings.downloadFromInternet),
                         ),
                       ],
@@ -560,23 +540,16 @@ class _MossModelCard extends StatelessWidget {
                       onPressed: onDelete,
                       icon: const Icon(Icons.delete_outline),
                     )
-                  : PopupMenuButton<String>(
+                  : ActionMenuButton(
                       tooltip: strings.importMoss,
-                      onSelected: (value) {
-                        if (value == 'zip') {
-                          onImportZip();
-                        } else if (value == 'dir') {
-                          onImportDir();
-                        }
-                      },
-                      icon: const Icon(Icons.folder_open_outlined),
-                      itemBuilder: (context) => [
-                        PopupMenuItem(
-                          value: 'zip',
+                      icon: Icons.folder_open_outlined,
+                      menuChildren: [
+                        MenuItemButton(
+                          onPressed: onImportZip,
                           child: Text(strings.importMossZip),
                         ),
-                        PopupMenuItem(
-                          value: 'dir',
+                        MenuItemButton(
+                          onPressed: onImportDir,
                           child: Text(strings.importMossDir),
                         ),
                       ],

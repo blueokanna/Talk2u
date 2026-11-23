@@ -98,11 +98,455 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @connectDesktopRuntime.
+  ///
+  /// In en, this message translates to:
+  /// **'Find a model on this computer'**
+  String get connectDesktopRuntime;
+
+  /// No description provided for @voiceInterruptions.
+  ///
+  /// In en, this message translates to:
+  /// **'Interrupt by voice'**
+  String get voiceInterruptions;
+
+  /// No description provided for @voiceInterruptionsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'For headphones or a quiet room. By default, tap the character to interrupt. Takes effect on the next call.'**
+  String get voiceInterruptionsHint;
+
+  /// No description provided for @liveWallpaper.
+  ///
+  /// In en, this message translates to:
+  /// **'Set live wallpaper'**
+  String get liveWallpaper;
+
+  /// No description provided for @avatarStage.
+  ///
+  /// In en, this message translates to:
+  /// **'Show character stage'**
+  String get avatarStage;
+
+  /// No description provided for @handTouchOne.
+  ///
+  /// In en, this message translates to:
+  /// **'High five! Wait, let’s try that in time with the music.'**
+  String get handTouchOne;
+
+  /// No description provided for @handTouchTwo.
+  ///
+  /// In en, this message translates to:
+  /// **'Here, take my hand. Your turn to pick the rhythm.'**
+  String get handTouchTwo;
+
+  /// No description provided for @legTouchOne.
+  ///
+  /// In en, this message translates to:
+  /// **'You caught me counting steps. Was that three or four?'**
+  String get legTouchOne;
+
+  /// No description provided for @legTouchTwo.
+  ///
+  /// In en, this message translates to:
+  /// **'Left, together, right… Want to lead this time?'**
+  String get legTouchTwo;
+
+  /// No description provided for @footTouchOne.
+  ///
+  /// In en, this message translates to:
+  /// **'Tap, tap. Can you guess the song from the beat?'**
+  String get footTouchOne;
+
+  /// No description provided for @footTouchTwo.
+  ///
+  /// In en, this message translates to:
+  /// **'These shoes have another dance in them.'**
+  String get footTouchTwo;
+
+  /// No description provided for @contactSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'When to get in touch'**
+  String get contactSettings;
+
+  /// No description provided for @morningContact.
+  ///
+  /// In en, this message translates to:
+  /// **'Morning! What’s the first thing you’re looking forward to today?'**
+  String get morningContact;
+
+  /// No description provided for @eveningContact.
+  ///
+  /// In en, this message translates to:
+  /// **'Before we say goodnight, is there a moment from today you’d like to keep?'**
+  String get eveningContact;
+
+  /// No description provided for @meetingContact.
+  ///
+  /// In en, this message translates to:
+  /// **'You mentioned a meeting earlier. Are you out yet?'**
+  String get meetingContact;
+
+  /// No description provided for @breakContact.
+  ///
+  /// In en, this message translates to:
+  /// **'How was your break? I’m here whenever you feel like talking.'**
+  String get breakContact;
+
+  /// No description provided for @contactEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Let this character reach out'**
+  String get contactEnabled;
+
+  /// No description provided for @contactTiming.
+  ///
+  /// In en, this message translates to:
+  /// **'Daily greetings'**
+  String get contactTiming;
+
+  /// No description provided for @contactMorning.
+  ///
+  /// In en, this message translates to:
+  /// **'Morning'**
+  String get contactMorning;
+
+  /// No description provided for @contactNight.
+  ///
+  /// In en, this message translates to:
+  /// **'Evening'**
+  String get contactNight;
+
+  /// No description provided for @contactBoth.
+  ///
+  /// In en, this message translates to:
+  /// **'Both'**
+  String get contactBoth;
+
+  /// No description provided for @contactQuiet.
+  ///
+  /// In en, this message translates to:
+  /// **'Quiet hours · 22:00–08:00'**
+  String get contactQuiet;
+
+  /// No description provided for @contactCalls.
+  ///
+  /// In en, this message translates to:
+  /// **'Include a call invitation'**
+  String get contactCalls;
+
+  /// No description provided for @contactPermission.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Talk2U notifications in Android settings to receive invitations.'**
+  String get contactPermission;
+
   /// No description provided for @appTitle.
   ///
   /// In en, this message translates to:
   /// **'Talk2U'**
   String get appTitle;
+
+  /// No description provided for @companionArrival.
+  ///
+  /// In en, this message translates to:
+  /// **'Hey, there you are.'**
+  String get companionArrival;
+
+  /// No description provided for @companionRest.
+  ///
+  /// In en, this message translates to:
+  /// **'You sounded worn out earlier. I can keep you company for a bit. No need to find something to say.'**
+  String get companionRest;
+
+  /// No description provided for @companionCelebrate.
+  ///
+  /// In en, this message translates to:
+  /// **'I keep coming back to that ‘I did it’ feeling. I’m glad you told me.'**
+  String get companionCelebrate;
+
+  /// No description provided for @companionAskMusic.
+  ///
+  /// In en, this message translates to:
+  /// **'I get songs stuck in my head for days. Which one has been following you around lately?'**
+  String get companionAskMusic;
+
+  /// No description provided for @companionAskQuiet.
+  ///
+  /// In en, this message translates to:
+  /// **'I’m glad you’re here. What little thing would you like to tell me about today?'**
+  String get companionAskQuiet;
+
+  /// No description provided for @companionAskDay.
+  ///
+  /// In en, this message translates to:
+  /// **'If today had a title, what would you call it?'**
+  String get companionAskDay;
+
+  /// No description provided for @companionAskSmile.
+  ///
+  /// In en, this message translates to:
+  /// **'Now I’m smiling too. Want to let me in on the joke?'**
+  String get companionAskSmile;
+
+  /// No description provided for @companionAskSong.
+  ///
+  /// In en, this message translates to:
+  /// **'What’s your favorite part of “{song}”?'**
+  String companionAskSong(String song);
+
+  /// No description provided for @companionSmile.
+  ///
+  /// In en, this message translates to:
+  /// **'That smile is catching.'**
+  String get companionSmile;
+
+  /// No description provided for @companionCloser.
+  ///
+  /// In en, this message translates to:
+  /// **'Oh, coming a little closer?'**
+  String get companionCloser;
+
+  /// No description provided for @companionDim.
+  ///
+  /// In en, this message translates to:
+  /// **'It looks a little dark on camera.'**
+  String get companionDim;
+
+  /// No description provided for @companionSongTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'♪ {title}'**
+  String companionSongTitle(String title);
+
+  /// No description provided for @companionSongbook.
+  ///
+  /// In en, this message translates to:
+  /// **'Songbook'**
+  String get companionSongbook;
+
+  /// No description provided for @companionChatOptions.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat options'**
+  String get companionChatOptions;
+
+  /// No description provided for @companionSongMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'I couldn’t find {title} in your songbook. Import the recording or look it up in a music app.'**
+  String companionSongMissing(String title);
+
+  /// No description provided for @recordingImport.
+  ///
+  /// In en, this message translates to:
+  /// **'Import a recording'**
+  String get recordingImport;
+
+  /// No description provided for @recordingImportFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t import this recording. Choose a playable audio file up to 20 minutes and 128 MiB.'**
+  String get recordingImportFailed;
+
+  /// No description provided for @recordingSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Song title or artist'**
+  String get recordingSearch;
+
+  /// No description provided for @recordingFindSong.
+  ///
+  /// In en, this message translates to:
+  /// **'Play by title or artist'**
+  String get recordingFindSong;
+
+  /// No description provided for @recordingFinding.
+  ///
+  /// In en, this message translates to:
+  /// **'Looking for your song…'**
+  String get recordingFinding;
+
+  /// No description provided for @recordingNetworkError.
+  ///
+  /// In en, this message translates to:
+  /// **'The music catalog is unavailable. You can still play imported recordings.'**
+  String get recordingNetworkError;
+
+  /// No description provided for @recordingPreview.
+  ///
+  /// In en, this message translates to:
+  /// **'{track} · iTunes Store preview'**
+  String recordingPreview(String track);
+
+  /// No description provided for @recordingOpenTrack.
+  ///
+  /// In en, this message translates to:
+  /// **'Listen on Apple Music ↗'**
+  String get recordingOpenTrack;
+
+  /// No description provided for @recordingPreviewFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'I found the track, but the audio wouldn’t play.'**
+  String get recordingPreviewFailed;
+
+  /// No description provided for @recordingOpenMusic.
+  ///
+  /// In en, this message translates to:
+  /// **'Find in music app'**
+  String get recordingOpenMusic;
+
+  /// No description provided for @recordingSearchFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t open a music app or browser.'**
+  String get recordingSearchFailed;
+
+  /// No description provided for @recordingMelodies.
+  ///
+  /// In en, this message translates to:
+  /// **'Hummed melodies'**
+  String get recordingMelodies;
+
+  /// No description provided for @recordingChoose.
+  ///
+  /// In en, this message translates to:
+  /// **'Open Chat options → Songbook to import a recording or search for a song or artist.'**
+  String get recordingChoose;
+
+  /// No description provided for @recordingChoices.
+  ///
+  /// In en, this message translates to:
+  /// **'Your songbook includes {tracks}.'**
+  String recordingChoices(String tracks);
+
+  /// No description provided for @companionSongChoices.
+  ///
+  /// In en, this message translates to:
+  /// **'I can hum {titles} and more. My full list is in Chat options → Songbook.'**
+  String companionSongChoices(String titles);
+
+  /// No description provided for @companionSongAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add a melody'**
+  String get companionSongAdd;
+
+  /// No description provided for @companionSongSave.
+  ///
+  /// In en, this message translates to:
+  /// **'Save melody'**
+  String get companionSongSave;
+
+  /// No description provided for @companionSongRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete {title}?'**
+  String companionSongRemove(String title);
+
+  /// No description provided for @companionSongName.
+  ///
+  /// In en, this message translates to:
+  /// **'Song title'**
+  String get companionSongName;
+
+  /// No description provided for @companionSongNotes.
+  ///
+  /// In en, this message translates to:
+  /// **'Numbered notation'**
+  String get companionSongNotes;
+
+  /// No description provided for @companionSongHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Separate notes with spaces. Use 1–7 for pitches, 0 for a rest and - to hold a beat. Add / for a half beat, . for a dotted note, \' or , for the octave. Example: 1 2 3 1 | 1 2 3 1. Up to 90 seconds.'**
+  String get companionSongHelp;
+
+  /// No description provided for @companionSongInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Check the notes and title. Choose a new title and a melody of up to 90 seconds.'**
+  String get companionSongInvalid;
+
+  /// No description provided for @companionSongFull.
+  ///
+  /// In en, this message translates to:
+  /// **'The songbook holds up to 64 custom melodies.'**
+  String get companionSongFull;
+
+  /// No description provided for @companionSongStorageError.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn’t access the saved songbook.'**
+  String get companionSongStorageError;
+
+  /// No description provided for @companionDanceUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable motion and select a character with a dance.'**
+  String get companionDanceUnavailable;
+
+  /// No description provided for @touchListening.
+  ///
+  /// In en, this message translates to:
+  /// **'Mm, I’m listening.'**
+  String get touchListening;
+
+  /// No description provided for @touchHair.
+  ///
+  /// In en, this message translates to:
+  /// **'You’re ruffling my hair.'**
+  String get touchHair;
+
+  /// No description provided for @touchHere.
+  ///
+  /// In en, this message translates to:
+  /// **'Right here.'**
+  String get touchHere;
+
+  /// No description provided for @touchHello.
+  ///
+  /// In en, this message translates to:
+  /// **'Hey, what’s up?'**
+  String get touchHello;
+
+  /// No description provided for @touchGentle.
+  ///
+  /// In en, this message translates to:
+  /// **'Wait… please don’t touch me there.'**
+  String get touchGentle;
+
+  /// No description provided for @touchGentleRepeat.
+  ///
+  /// In en, this message translates to:
+  /// **'Please keep your hands to yourself.'**
+  String get touchGentleRepeat;
+
+  /// No description provided for @touchBlunt.
+  ///
+  /// In en, this message translates to:
+  /// **'Hentai! Hands off.'**
+  String get touchBlunt;
+
+  /// No description provided for @touchBluntRepeat.
+  ///
+  /// In en, this message translates to:
+  /// **'Hands to yourself!'**
+  String get touchBluntRepeat;
+
+  /// No description provided for @touchStepBackGentle.
+  ///
+  /// In en, this message translates to:
+  /// **'Please give me a little space.'**
+  String get touchStepBackGentle;
+
+  /// No description provided for @touchStepBackBlunt.
+  ///
+  /// In en, this message translates to:
+  /// **'Hentai! Back off!'**
+  String get touchStepBackBlunt;
 
   /// No description provided for @cameraObservationStart.
   ///
@@ -119,7 +563,7 @@ abstract class AppLocalizations {
   /// No description provided for @cameraObservationDescription.
   ///
   /// In en, this message translates to:
-  /// **'The front camera detects face positions on this device so the character can look toward you. Images are neither saved nor uploaded. Photos may trigger face detection; it cannot verify a real person or liveness. Leaving this screen or putting the app in the background closes the camera.'**
+  /// **'The character follows your face and can respond to a smile, a close-up or a dark frame. Analysis runs on this device. Low-memory devices use hardware face positions and sizes. Images stay in memory and are discarded. A photo can trigger detection. Leaving this screen or backgrounding the app closes the camera.'**
   String get cameraObservationDescription;
 
   /// No description provided for @cameraObservationEnable.
@@ -155,7 +599,7 @@ abstract class AppLocalizations {
   /// No description provided for @cameraObservationUnsupported.
   ///
   /// In en, this message translates to:
-  /// **'This device does not provide usable front-camera hardware face detection.'**
+  /// **'Front-camera observation is unavailable on this device.'**
   String get cameraObservationUnsupported;
 
   /// No description provided for @cameraObservationFailed.
@@ -761,7 +1205,7 @@ abstract class AppLocalizations {
   /// No description provided for @importQwenGguf.
   ///
   /// In en, this message translates to:
-  /// **'Import GGUF (NPU)'**
+  /// **'Import GGUF model'**
   String get importQwenGguf;
 
   /// No description provided for @qwenAccelNpu.
@@ -815,7 +1259,7 @@ abstract class AppLocalizations {
   /// No description provided for @qwenGgufQuantizationUnsupported.
   ///
   /// In en, this message translates to:
-  /// **'{quantization} leaves tensors on the CPU. Import a Q4_0 or Q8_0 GGUF instead; the current file was not replaced.'**
+  /// **'This importer supports Q4_0 and Q8_0. Choose a GGUF in either format. The selected file uses {quantization}.'**
   String qwenGgufQuantizationUnsupported(String quantization);
 
   /// No description provided for @qwenInstallFirst.
@@ -905,7 +1349,7 @@ abstract class AppLocalizations {
   /// No description provided for @qwenInstallHint.
   ///
   /// In en, this message translates to:
-  /// **'Import a QAIRT bundle, or a GGUF. GGUF runs on the Hexagon NPU first; if the NPU session cannot start, the app falls back to CPU and says so'**
+  /// **'Import a QAIRT bundle or a GGUF. GGUF automatically tries the Hexagon NPU, OpenCL GPU and CPU in order.'**
   String get qwenInstallHint;
 
   /// No description provided for @qwenModelReady.
@@ -917,7 +1361,7 @@ abstract class AppLocalizations {
   /// No description provided for @qwenModelPackage.
   ///
   /// In en, this message translates to:
-  /// **'{license} · abliterated Qwen3-4B · QAIRT (NPU) or GGUF (NPU/GPU)'**
+  /// **'{license} · abliterated Qwen3-4B · QAIRT (NPU) or GGUF (NPU/GPU/CPU)'**
   String qwenModelPackage(String license);
 
   /// No description provided for @loadingModel.

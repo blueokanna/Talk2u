@@ -55,7 +55,11 @@ class _MessageBubbleFor extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isUser = message.role == MessageRole.user;
-    final hasId = message.id.isNotEmpty;
+    // A recovery bubble may only exist in memory when the saved conversation
+    // could not be read. Keep copy available, but do not send its local ID to
+    // storage-backed edit/delete/regenerate operations.
+    final hasId =
+        message.id.isNotEmpty && !message.id.startsWith('local-stream-');
     return MessageBubble(
       content: message.content,
       thinkingContent: message.thinkingContent,
@@ -64,7 +68,7 @@ class _MessageBubbleFor extends StatelessWidget {
       timestamp: message.timestamp.toInt(),
       messageId: message.id,
       onDelete: hasId ? () => chatState.deleteMessage(message.id) : null,
-      onRegenerate: !isUser && hasId
+      onRegenerate: !isUser && hasId && !isCompanionOpening(message)
           ? () => chatState.regenerateResponse(message.id)
           : null,
       onEdit: isUser && hasId

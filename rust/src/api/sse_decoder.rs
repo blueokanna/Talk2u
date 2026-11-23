@@ -22,24 +22,34 @@ impl SseDecoder {
     /// Lines come back without their `\n` and without a trailing `\r`, so a
     /// CRLF sender and an LF sender produce identical input for the parser.
     pub(crate) fn push(&mut self, chunk: &[u8]) -> Result<Vec<String>, ChatError> {
-        self.pending.extend_from_slice(chunk);
         let mut lines = Vec::new();
-        while let Some(position) = self.pending.iter().position(|byte| *byte == b'\n') {
-            let mut line: Vec<u8> = self.pending.drain(..=position).collect();
-            line.pop();
-            if line.last() == Some(&b'\r') {
-                line.pop();
+        for segment in chunk.split_inclusive(|byte| *byte == b'\n') {
+            let complete = segment.last() == Some(&b'\n');
+            let bytes = if complete {
+                &segment[..segment.len() - 1]
+            } else {
+                segment
+            };
+            // Check before allocating, including lines whose newline arrived in
+            // this chunk. Repeatedly draining the front also made large batches
+            // of short lines quadratic.
+            if bytes.len() > MAX_LINE_BYTES.saturating_sub(self.pending.len()) {
+                self.pending.clear();
+                return Err(ChatError::StreamError {
+                    message: format!(
+                        "服务端返回了超过 {} KiB 的单行数据，已中断以避免内存耗尽",
+                        MAX_LINE_BYTES / 1024
+                    ),
+                });
             }
-            lines.push(decode_line(line)?);
-        }
-        if self.pending.len() > MAX_LINE_BYTES {
-            self.pending.clear();
-            return Err(ChatError::StreamError {
-                message: format!(
-                    "服务端返回了超过 {} KiB 且没有换行的单行数据，已中断以避免内存耗尽",
-                    MAX_LINE_BYTES / 1024
-                ),
-            });
+            self.pending.extend_from_slice(bytes);
+            if complete {
+                let mut line = std::mem::take(&mut self.pending);
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                lines.push(decode_line(line)?);
+            }
         }
         Ok(lines)
     }
@@ -127,6 +137,32 @@ mod tests {
         }
         // The decoder stays usable after refusing one peer.
         assert_eq!(push(&mut decoder, "data: ok\n"), vec!["data: ok"]);
+    }
+
+    #[test]
+    fn newline_does_not_bypass_line_limit() {
+        for split in [false, true] {
+            let mut decoder = SseDecoder::default();
+            let mut line = vec![b'x'; MAX_LINE_BYTES];
+            if split {
+                assert!(decoder.push(&line).unwrap().is_empty());
+                line.clear();
+            }
+            line.extend_from_slice(b"x\n");
+            assert!(decoder.push(&line).is_err());
+            assert!(decoder.pending.is_empty());
+        }
+    }
+
+    #[test]
+    fn line_limit_is_per_line_not_per_chunk() {
+        let mut decoder = SseDecoder::default();
+        let mut chunk = vec![b'x'; MAX_LINE_BYTES];
+        chunk.push(b'\n');
+        chunk.extend_from_slice(b"data: ok\n");
+        let lines = decoder.push(&chunk).unwrap();
+        assert_eq!(lines[0].len(), MAX_LINE_BYTES);
+        assert_eq!(lines[1], "data: ok");
     }
 
     #[test]

@@ -203,7 +203,8 @@ impl ProviderConfig {
     }
 
     pub fn requires_api_key(&self) -> bool {
-        self.id != "custom" || self.protocol.eq_ignore_ascii_case("anthropic")
+        !matches!(self.id.as_str(), "custom" | "desktop-model")
+            || self.protocol.eq_ignore_ascii_case("anthropic")
     }
 }
 

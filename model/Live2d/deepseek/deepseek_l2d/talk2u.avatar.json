@@ -1,0 +1,214 @@
+{
+  "version": 1,
+  "lipSync": {
+    "mode": "open",
+    "parameterIds": [
+      "ParamMouthOpenY"
+    ]
+  },
+  "cues": {
+    "neutral": {
+      "motion": {
+        "group": "Idle",
+        "index": 0
+      },
+      "expression": "relax"
+    },
+    "calm": {
+      "motion": {
+        "group": "Idle",
+        "index": 0
+      },
+      "expression": "relax"
+    },
+    "talking": {
+      "motion": {
+        "group": "Anima",
+        "index": 0
+      },
+      "expression": "happy"
+    },
+    "wave": {
+      "motion": {
+        "group": "Anima",
+        "index": 0
+      },
+      "expression": "happy"
+    },
+    "greeting": {
+      "motion": {
+        "group": "Anima",
+        "index": 0
+      },
+      "expression": "happy"
+    },
+    "sing": {
+      "motion": {
+        "group": "Anima",
+        "index": 0
+      },
+      "expression": "happy"
+    },
+    "happy": {
+      "motion": {
+        "group": "Anima",
+        "index": 0
+      },
+      "expression": "happy"
+    },
+    "excited": {
+      "motion": {
+        "group": "Anima",
+        "index": 0
+      },
+      "expression": "happy2"
+    },
+    "playful": {
+      "motion": {
+        "group": "Anima",
+        "index": 0
+      },
+      "expression": "happy2"
+    },
+    "emphasis": {
+      "motion": {
+        "group": "Anima",
+        "index": 0
+      },
+      "expression": "happy2"
+    },
+    "happySoft": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "happy"
+    },
+    "nod": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "happy"
+    },
+    "comfort": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "happy"
+    },
+    "hug": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "happy"
+    },
+    "talkingSoft": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "happy"
+    },
+    "surprise": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "puzzled"
+    },
+    "surpriseSoft": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "puzzled"
+    },
+    "shy": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "puzzled"
+    },
+    "shySoft": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "puzzled"
+    },
+    "dramatic": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "puzzled"
+    },
+    "thinking": {
+      "motion": {
+        "group": "Anima",
+        "index": 2
+      },
+      "expression": "puzzled"
+    },
+    "thinkingSoft": {
+      "motion": {
+        "group": "Anima",
+        "index": 2
+      },
+      "expression": "puzzled"
+    },
+    "listening": {
+      "motion": {
+        "group": "Idle",
+        "index": 0
+      },
+      "expression": "relax"
+    },
+    "sad": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "unhappy"
+    },
+    "sadSoft": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "unhappy"
+    },
+    "angry": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "unhappy"
+    },
+    "angrySoft": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "unhappy"
+    },
+    "sigh": {
+      "motion": {
+        "group": "Anima",
+        "index": 1
+      },
+      "expression": "unhappy"
+    },
+    "dance": {
+      "motion": {
+        "group": "Dance",
+        "index": 0
+      },
+      "expression": "happy2"
+    }
+  }
+}

@@ -20,9 +20,10 @@ import 'package:talk2u/src/rendering/motion_policy.dart';
 ///
 /// * the user asked for reduced motion (`MediaQuery.disableAnimations`), leaving
 ///   the field parked on a deterministic frame;
-/// * the application is not resumed, because [AppMotionScope] mutes the ticker;
-/// * no widget listens to the clock, because the ticker is only started once the
-///   inherited scope is read.
+/// * the application is not resumed, as reported by [AppMotionScope];
+/// * no visible painter listens to the clock. Reading the inherited scope alone
+///   does not start the ticker; consumers must detach when their TickerMode is
+///   disabled.
 class AuroraEngine extends StatefulWidget {
   const AuroraEngine({
     super.key,
@@ -63,8 +64,10 @@ class AuroraEngine extends StatefulWidget {
 
 class _AuroraEngineState extends State<AuroraEngine>
     with SingleTickerProviderStateMixin {
-  late final Ticker _ticker = createTicker(_handleTick);
-  late final AuroraClock _clock = AuroraClock(period: widget.period);
+  Ticker? _ticker;
+  late final AuroraClock _clock = AuroraClock(period: widget.period)
+    .._onListeningChanged = _sync;
+  AppMotionPolicy _motion = const AppMotionPolicy();
 
   /// Phase the clock had when the current ticker run started. Re-basing on
   /// every start keeps the field continuous across pause/resume instead of
@@ -74,21 +77,24 @@ class _AuroraEngineState extends State<AuroraEngine>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _motion = AppMotionPolicy.of(context);
     _sync();
+    if (_motion.reducedMotion) _clock.park();
   }
 
   void _sync() {
-    final animate = AppMotionPolicy.of(context).animate;
-    if (animate) {
-      if (!_ticker.isActive) {
+    // Listener changes can arrive during render-object attach/detach. Use the
+    // cached policy instead of registering inherited dependencies from there.
+    if (_motion.animate && _clock._listening) {
+      final ticker = _ticker ??= createTicker(_handleTick);
+      if (!ticker.isActive) {
         _phaseAtStart = _clock.seconds;
-        _ticker.start();
+        ticker.start();
       }
       _clock.running = true;
     } else {
-      if (_ticker.isActive) _ticker.stop();
+      _ticker?.stop();
       _clock.running = false;
-      _clock.park();
     }
   }
 
@@ -100,7 +106,8 @@ class _AuroraEngineState extends State<AuroraEngine>
 
   @override
   void dispose() {
-    _ticker.dispose();
+    _clock._onListeningChanged = null;
+    _ticker?.dispose();
     _clock.dispose();
     super.dispose();
   }
@@ -125,6 +132,36 @@ class AuroraClock extends ChangeNotifier {
   double _seconds = 0;
   double _lastNotified = -1;
   bool _running = false;
+  bool _listening = false;
+  VoidCallback? _onListeningChanged;
+
+  void _updateListening() {
+    final listening = hasListeners;
+    if (_listening == listening) return;
+    _listening = listening;
+    _onListeningChanged?.call();
+  }
+
+  @override
+  void addListener(VoidCallback listener) {
+    super.addListener(listener);
+    _updateListening();
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    super.removeListener(listener);
+    _updateListening();
+  }
+
+  @override
+  void notifyListeners() {
+    super.notifyListeners();
+    // ChangeNotifier defers removing listeners that unsubscribe from inside a
+    // notification. Recheck after it compacts the list so the last such listener
+    // also stops the ticker.
+    _updateListening();
+  }
 
   /// Seconds elapsed inside the current cycle: `0 <= seconds < period`.
   double get seconds => _seconds;
@@ -159,13 +196,16 @@ class AuroraClock extends ChangeNotifier {
   /// Parks on a composed frame. Used for reduced motion, so a static screenshot
   /// looks intentional rather than random.
   void park() {
-    _seconds = _periodSeconds * 0.3;
+    final parked = _periodSeconds * 0.3;
+    if (_seconds == parked) return;
+    _seconds = parked;
     _lastNotified = _seconds;
     notifyListeners();
   }
 
   @override
   void dispose() {
+    _onListeningChanged = null;
     _running = false;
     super.dispose();
   }

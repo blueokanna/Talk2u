@@ -33,7 +33,9 @@ class ProviderProfile {
           maxOutputTokens > 0;
 
   bool get requiresApiKey =>
-      !isLocal && (id != 'custom' || protocol == 'anthropic');
+      !isLocal &&
+      (!const {'custom', 'desktop-model'}.contains(id) ||
+          protocol == 'anthropic');
 
   bool get supportsThinking => thinkingModel?.trim().isNotEmpty ?? false;
 

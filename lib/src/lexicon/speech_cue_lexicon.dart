@@ -18,6 +18,14 @@ class SpeechCuePattern {
 
 /// Phrases that select a cue without any surrounding context.
 const plainSpeechCuePatterns = <SpeechCuePattern>[
+  SpeechCuePattern('comfort', 0, [
+    '陪着你',
+    '我陪你',
+    '慢慢来',
+    '拍拍你的肩',
+    'here with you',
+  ]),
+  SpeechCuePattern('playful', 0, ['变个魔术', '调皮地', '眨眨眼', 'wink']),
   SpeechCuePattern('wave', 0, ['挥手', '招手', '挥了挥', 'wave', '再见', '拜拜']),
   SpeechCuePattern('hug', 0, ['抱住', '抱抱', '拥抱', '相拥', 'hug']),
   SpeechCuePattern('nod', 0, ['点头', '颔首', '答应', '赞同', '明白', 'nod', '嗯嗯']),

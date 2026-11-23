@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:talk2u/src/services/call_session.dart';
+import 'package:talk2u/src/services/companion_behavior.dart';
 
 class _FakeStreamingSpeech implements StreamingReplySpeech {
   _FakeStreamingSpeech(this.port);
@@ -15,6 +16,7 @@ class _FakeStreamingSpeech implements StreamingReplySpeech {
   Future<void> finish(String fullReply) async {
     port.streamFinishes++;
     port.finishedReply = fullReply;
+    await port.playback?.future;
     port.speaking = false;
   }
 
@@ -139,11 +141,15 @@ void main() {
     stopCalls = 0;
   });
 
-  CallSession build({required bool withAec}) {
+  CallSession build({
+    required bool withAec,
+    Future<void> Function(CompanionPerformance)? onPerformance,
+  }) {
     port = _FakePort(echoCancellationVerified: withAec);
     session = CallSession(
       port: port,
       onSend: (text) async => sent.add(text),
+      onPerformance: onPerformance,
       onStopGeneration: () async => stopCalls++,
       settleDelay: Duration.zero,
     );
@@ -154,6 +160,127 @@ void main() {
     session.dispose();
     await port.close();
   });
+
+  test(
+    'call opener finishes before the microphone accepts an answer',
+    () async {
+      build(withAec: true);
+      final start = session.start(openingLine: '哪首歌？');
+      await Future<void>.delayed(Duration.zero);
+      expect(port.spoken, ['哪首歌？']);
+      expect(session.acousticBargeIn, isFalse);
+      expect(session.phase, CallPhase.speaking);
+      port.transcriptController.add('哪首歌');
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, isEmpty);
+      expect(port.captureStarts, 0);
+      port.playback!.complete();
+      await start;
+      expect(port.listening, isTrue);
+      port.transcriptController.add('That Girl');
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, ['That Girl']);
+      await session.stop();
+    },
+  );
+
+  test('ending a call during its opening line never reopens capture', () async {
+    build(withAec: false);
+    final start = session.start(openingLine: 'How was rehearsal?');
+    await Future<void>.delayed(Duration.zero);
+    await session.stop();
+    await start;
+    expect(session.phase, CallPhase.idle);
+    expect(port.captureStarts, 0);
+  });
+
+  test(
+    'stream failure drains cancelled speech before accepting the next turn',
+    () async {
+      build(withAec: true);
+      await session.start();
+      await session.submitTyped('first');
+      session.onResponseDelta('partial sentence');
+      expect(port.listening, isFalse);
+      session.onResponseFailed();
+      port.transcriptController.add('speaker tail');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(port.streamCancels, 1);
+      expect(session.phase, CallPhase.listening);
+      expect(port.listening, isTrue);
+      port.transcriptController.add('second');
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, ['first', 'second']);
+    },
+  );
+
+  test(
+    'voice and text carry the requested title through the same call turn',
+    () async {
+      final choices = <CompanionPerformance>[];
+      build(
+        withAec: true,
+        onPerformance: (request) async {
+          expect(port.listening, isFalse);
+          choices.add(request);
+        },
+      );
+      await session.start();
+      port.transcriptController.add('Sing Happy Birthday');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await session.submitTyped('唱《欢乐颂》');
+      await session.submitTyped('换一首');
+      await session.submitTyped('再唱一遍');
+      expect(choices.map((request) => request.title), [
+        'Happy Birthday',
+        '欢乐颂',
+        null,
+        null,
+      ]);
+      expect(choices.skip(2), [
+        CompanionPerformance.song,
+        CompanionPerformance.replay,
+      ]);
+      expect(sent, isEmpty);
+      expect(port.listening, isTrue);
+    },
+  );
+
+  test(
+    'a recognized song ignores its own sound even on an echo-cancelled microphone',
+    () async {
+      final playback = Completer<void>();
+      final started = Completer<CompanionPerformance>();
+      build(
+        withAec: true,
+        onPerformance: (performance) {
+          started.complete(performance);
+          return playback.future;
+        },
+      );
+      await session.start();
+      port.transcriptController.add('给我唱首歌');
+      expect(await started.future, CompanionPerformance.song);
+      expect(port.listening, isFalse);
+      port.transcriptController.add('啦啦啦');
+      for (var i = 0; i < 10; i++) {
+        port.energyController.add(.8);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      expect(port.captureStarts, 1);
+      expect(session.bargeInCount, 0);
+      session.onResponseFailed();
+      await session.onResponseReset();
+      await session.onResponseCompleted('stale reply');
+      expect(session.phase, CallPhase.speaking);
+      playback.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(session.phase, CallPhase.listening);
+      expect(port.listening, isTrue);
+      expect(session.acousticBargeIn, isFalse);
+      expect(sent, isEmpty);
+    },
+  );
 
   test('stop during initialization cannot resurrect the call', () async {
     build(withAec: false);
@@ -167,6 +294,27 @@ void main() {
     expect(port.listening, isFalse);
     expect(stopCalls, 1);
   });
+
+  test(
+    'interrupting a dance reopens capture and discards its late completion',
+    () async {
+      final dancing = Completer<void>();
+      build(withAec: false, onPerformance: (_) => dancing.future);
+      await session.start();
+      final first = session.submitTyped('给我跳一支舞');
+      await Future<void>.delayed(Duration.zero);
+      expect(port.listening, isFalse);
+      await session.submitTyped('我们聊聊吧');
+      expect(sent, ['我们聊聊吧']);
+      expect(session.phase, CallPhase.thinking);
+      dancing.complete();
+      await first;
+      expect(session.phase, CallPhase.thinking);
+      expect(port.listening, isFalse);
+      await session.onResponseCompleted('');
+      expect(port.listening, isTrue);
+    },
+  );
 
   test('concurrent starts open capture once', () async {
     build(withAec: false);
@@ -190,10 +338,37 @@ void main() {
     expect(port.listening, isFalse);
   });
 
+  test(
+    'a typed song during microphone startup waits for capture to close',
+    () async {
+      final heard = Completer<bool>();
+      final finished = Completer<void>();
+      build(
+        withAec: true,
+        onPerformance: (_) {
+          heard.complete(port.listening);
+          return finished.future;
+        },
+      );
+      port.captureStart = Completer<void>();
+      final starting = session.start();
+      await Future<void>.delayed(Duration.zero);
+      final playing = session.submitTyped('播放 That Girl');
+      await Future<void>.delayed(Duration.zero);
+      expect(heard.isCompleted, isFalse);
+      port.captureStart!.complete();
+      await starting;
+      expect(await heard.future, isFalse);
+      finished.complete();
+      await playing;
+      expect(port.listening, isTrue);
+    },
+  );
+
   test('AEC granted at capture startup enables interruption', () async {
     build(withAec: false);
     port.enableAecOnStart = true;
-    await session.start();
+    await session.start(voiceInterruptions: true);
     final speaking = session.onResponseCompleted('正在播放的一段内容');
     await Future<void>.delayed(Duration.zero);
     for (var i = 0; i < 20; i++) {
@@ -207,7 +382,7 @@ void main() {
 
   test('full duplex accepts another transcript after playback', () async {
     build(withAec: true);
-    await session.start();
+    await session.start(voiceInterruptions: true);
     port.transcriptController.add('第一句话');
     await Future<void>.delayed(Duration.zero);
     final speaking = session.onResponseCompleted('这是第一轮回复');
@@ -298,6 +473,20 @@ void main() {
     expect(session.phase, CallPhase.listening);
   });
 
+  test('interrupt after the final delta stops the draining player', () async {
+    build(withAec: false);
+    await session.start();
+    await session.submitTyped('开始');
+    session.onResponseDelta('你好。');
+    port.playback = Completer<void>();
+    final draining = session.onResponseStreamDone('你好。');
+    await session.interrupt().timeout(const Duration(seconds: 1));
+    await draining;
+    expect(port.playback!.isCompleted, isTrue);
+    expect(port.listening, isTrue);
+    expect(session.phase, CallPhase.listening);
+  });
+
   test('half-duplex closes the microphone while speaking', () async {
     build(withAec: false);
     await session.start();
@@ -316,7 +505,7 @@ void main() {
 
   test('full duplex keeps the microphone open during playback', () async {
     build(withAec: true);
-    await session.start();
+    await session.start(voiceInterruptions: true);
 
     final speaking = session.onResponseCompleted('我刚刚说到一半。');
     await Future<void>.delayed(Duration.zero);
@@ -330,7 +519,7 @@ void main() {
 
   test('sustained energy over playback interrupts the agent', () async {
     build(withAec: true);
-    await session.start();
+    await session.start(voiceInterruptions: true);
     final speaking = session.onResponseCompleted('这一段很长，会被打断。');
     await Future<void>.delayed(Duration.zero);
 
@@ -345,22 +534,29 @@ void main() {
     await speaking;
   });
 
-  test('loud playback leakage alone does not interrupt', () async {
-    build(withAec: true);
-    await session.start();
-    final speaking = session.onResponseCompleted('声音很大的播放内容。');
-    await Future<void>.delayed(Duration.zero);
+  test(
+    'speakerphone rejects loud leakage and an unrelated ASR hypothesis even with AEC',
+    () async {
+      build(withAec: true);
+      await session.start();
+      final speaking = session.onResponseCompleted('声音很大的播放内容。');
+      await Future<void>.delayed(Duration.zero);
 
-    for (var frame = 0; frame < 40; frame++) {
-      port.energyController.add(0.30);
-      await Future<void>.delayed(const Duration(milliseconds: 1));
-    }
+      for (var frame = 0; frame < 40; frame++) {
+        port.energyController.add(0.30);
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
 
-    expect(port.speaking, isTrue);
-    expect(session.bargeInCount, 0);
-    await port.stopSpeaking();
-    await speaking;
-  });
+      port.transcriptController.add('completely different mistaken transcript');
+      await Future<void>.delayed(const Duration(milliseconds: 410));
+      expect(sent, isEmpty);
+      expect(port.listening, isFalse);
+      expect(port.speaking, isTrue);
+      expect(session.bargeInCount, 0);
+      await port.stopSpeaking();
+      await speaking;
+    },
+  );
 
   test(
     'transcript while listening is dispatched and enters thinking',
@@ -378,7 +574,7 @@ void main() {
 
   test('the interrupting sentence becomes the next turn', () async {
     build(withAec: true);
-    await session.start();
+    await session.start(voiceInterruptions: true);
     final speaking = session.onResponseCompleted('我正在说话。');
     await Future<void>.delayed(Duration.zero);
 

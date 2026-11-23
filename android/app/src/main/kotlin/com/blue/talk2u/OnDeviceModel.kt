@@ -263,12 +263,13 @@ internal class OnDeviceArtifactStore(context: Context) {
     }
 
     /** Best-effort description even when the on-disk artifact is broken. */
-    fun status(): Map<String, Any?> {
-        val artifact = installed()
+    fun modelId(artifact: InstalledArtifact?): String? = artifact?.preset?.id ?: markerPresetId()
+
+    fun status(artifact: InstalledArtifact? = installed()): Map<String, Any?> {
         return mapOf(
             "modelReady" to (artifact != null),
             "modelBytes" to (artifact?.bytes ?: 0L),
-            "modelId" to (artifact?.preset?.id ?: markerPresetId()),
+            "modelId" to modelId(artifact),
             "artifact" to artifact?.let {
                 mapOf(
                     "modelId" to it.preset.id,
@@ -299,16 +300,13 @@ internal class OnDeviceArtifactStore(context: Context) {
             require(copied >= GGUF_MIN_BYTES) {
                 "The selected file is too small to be a 4B GGUF checkpoint ($copied bytes)"
             }
-            // Validate in staging, then re-resolve the artifact from its final
-            // path: the swap renames the staging directory away, so an artifact
-            // captured before it would point at a path that no longer exists.
-            ggufArtifact(preset, target)
+            val validated = ggufArtifact(preset, target)
             // A fresh GGUF directory keeps the QAIRT bundle out of `installed()`
             // so the import cannot look like a no-op.
             replaceDirectory(staging, ggufRoot)
             deletePrivate(qairtRoot)
             deletePrivate(qairtPrevious)
-            val installed = ggufArtifact(preset, ggufFile)
+            val installed = validated.copy(path = ggufFile)
             writeMarker(installed)
             return installed
         } finally {
@@ -328,16 +326,13 @@ internal class OnDeviceArtifactStore(context: Context) {
         try {
             val extracted = extract(uri, staging, QAIRT_MAX_BYTES, onProgress)
             require(extracted > 0L) { "The selected ZIP archive is empty" }
-            val staged = QairtBundleValidator.load(
-                QairtBundleValidator.findRoot(staging),
-                OnDeviceModel.CONTEXT_SIZE,
-            )
-            qairtArtifact(preset, staged.root)
-            // `staged.root` is inside staging; moving its parent keeps the whole
-            // extracted tree addressable by the config's relative paths.
-            replaceDirectory(requireNotNull(staged.root.parentFile), qairtRoot)
+            val bundleRoot = QairtBundleValidator.findRoot(staging)
+            val validated = qairtArtifact(preset, bundleRoot)
+            // genie_config.json must be directly under the installed root,
+            // whether the archive contained a wrapper directory or not.
+            replaceDirectory(bundleRoot, qairtRoot)
             deletePrivate(ggufRoot)
-            val installed = qairtArtifact(preset, qairtRoot)
+            val installed = validated.copy(path = qairtRoot)
             writeMarker(installed)
             return installed
         } finally {
@@ -557,6 +552,7 @@ internal class OnDeviceArtifactStore(context: Context) {
         val seen = HashSet<String>()
         resolver.openInputStream(uri)?.let { raw ->
             ZipInputStream(BufferedInputStream(raw)).use { zip ->
+                val buffer = ByteArray(COPY_BUFFER_BYTES)
                 while (true) {
                     if (cancelled) throw ImportCancelled()
                     val entry = zip.nextEntry ?: break
@@ -572,7 +568,6 @@ internal class OnDeviceArtifactStore(context: Context) {
                         }
                     }
                     FileOutputStream(file).use { output ->
-                        val buffer = ByteArray(COPY_BUFFER_BYTES)
                         while (true) {
                             if (cancelled) throw ImportCancelled()
                             val read = zip.read(buffer)

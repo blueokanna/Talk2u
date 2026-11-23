@@ -32,12 +32,8 @@
 
 #include "live2d_vulkan_interop.h"
 
-#define STBI_NO_STDIO
-#define STBI_ONLY_PNG
-#define STB_IMAGE_IMPLEMENTATION
-#include <stb_image.h>
-
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cctype>
 #include <climits>
@@ -45,6 +41,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <sstream>
@@ -279,6 +276,7 @@ jstring Utf8ToJString(JNIEnv* environment, const std::string& value) {
 }
 
 void Throw(JNIEnv* environment, const std::string& message) {
+    if (environment->ExceptionCheck()) return;
     jclass type = environment->FindClass("java/lang/IllegalStateException");
     if (type != nullptr) environment->ThrowNew(type, message.c_str());
 }
@@ -326,8 +324,9 @@ bool IsSafeRelativePath(const std::string& value) {
 
 class ModelSource {
 public:
-    ModelSource(AAssetManager* assets, std::string modelPath)
-        : assets_(assets), asset_(modelPath.rfind(kAssetPrefix, 0) == 0) {
+    ModelSource(AAssetManager* assets, std::string modelPath, std::string resourceRoot)
+        : assets_(assets), asset_(modelPath.rfind(kAssetPrefix, 0) == 0),
+          resourcePrefix_(std::move(resourceRoot) + "/") {
         if (asset_) modelPath.erase(0, sizeof(kAssetPrefix) - 1U);
         if (modelPath.empty()) throw std::invalid_argument("Live2D model path is empty");
         const size_t separator = modelPath.find_last_of("/\\");
@@ -345,11 +344,30 @@ public:
         return Read(setting_);
     }
 
-    std::vector<csmByte> Read(const std::string& relative) const {
-        if (!IsSafeRelativePath(relative)) {
+    std::string Resolve(const std::string& relative) const {
+        if (asset_) {
+            if (!IsSafeRelativePath(relative)) throw std::invalid_argument("Live2D asset path is unsafe");
+            return root_ + relative;
+        }
+        if (relative.empty() || relative.front() == '/' || relative.find_first_of("\\:") != std::string::npos ||
+            relative.find('\0') != std::string::npos) {
             throw std::invalid_argument("Live2D model contains an unsafe relative path");
         }
-        const std::string path = root_ + relative;
+        char resolved[PATH_MAX];
+        if (!realpath((root_ + relative).c_str(), resolved)) {
+            throw std::runtime_error("Live2D file is missing: " + relative);
+        }
+        const std::string path(resolved);
+        if (path.compare(0, resourcePrefix_.size(), resourcePrefix_) != 0) {
+            throw std::invalid_argument("Live2D resource is outside its model package");
+        }
+        return path;
+    }
+
+    bool IsAsset() const { return asset_; }
+
+    std::vector<csmByte> Read(const std::string& relative) const {
+        const std::string path = Resolve(relative);
         if (asset_) return ReadAsset(path);
         return ReadFile(path);
     }
@@ -393,32 +411,38 @@ private:
 
     AAssetManager* assets_;
     bool asset_;
+    std::string resourcePrefix_;
     std::string root_;
     std::string setting_;
 };
 
 class NativeModel final : public CubismUserModel {
-    struct DecodedTexture {
-        csmUint32 index;
-        int width;
-        int height;
-        std::string fileName;
-        std::vector<unsigned char> pixels;
+    struct TouchRegion {
+        std::string name;
+        float left, bottom, right, top;
+    };
+
+    struct HitMesh {
+        int drawable;
+        std::string name;
+        std::vector<std::pair<float, float>> restCoordinates;
+        std::vector<TouchRegion> regions;
+        bool visibleOnly = false;
     };
 
 public:
     explicit NativeModel(ModelSource source) : source_(std::move(source)) {
         LoadContent();
-        DecodeTextures();
     }
 
     ~NativeModel() override {
         ReleaseGraphics();
+        ACubismMotion::Delete(neutralExpression_);
         for (auto& item : motions_) ACubismMotion::Delete(item.second);
         for (auto& item : expressions_) ACubismMotion::Delete(item.second);
     }
 
-    void CreateGraphics(csmUint32 width, csmUint32 height) {
+    void CreateGraphics(JNIEnv* env, jobject loader, csmUint32 width, csmUint32 height) {
         ReleaseGraphics();
         CreateRenderer(std::max<csmUint32>(1U, width), std::max<csmUint32>(1U, height));
         auto* renderer = GetRenderer<CubismRenderer_OpenGLES2>();
@@ -426,26 +450,27 @@ public:
         renderer->IsPremultipliedAlpha(true);
         GLint maximumTextureSize = 0;
         glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maximumTextureSize);
-        for (const auto& decoded : decodedTextures_) {
-            if (decoded.width > maximumTextureSize || decoded.height > maximumTextureSize) {
-                throw std::runtime_error(
-                    "Live2D texture exceeds the GPU limit: " + decoded.fileName);
-            }
+        jclass type = env->GetObjectClass(loader);
+        const jmethodID upload = env->GetMethodID(type, "upload", "(Ljava/lang/String;ZII)J");
+        env->DeleteLocalRef(type);
+        if (!upload) throw std::runtime_error("Live2D texture loader unavailable");
+        textures_.reserve(setting_->GetTextureCount());
+        for (csmInt32 i = 0; i < setting_->GetTextureCount(); ++i) {
+            const char* file = setting_->GetTextureFileName(i);
+            if (!file || !*file) continue;
+            const auto path = source_.Resolve(file);
             while (glGetError() != GL_NO_ERROR) {}
             GLuint texture = 0;
             glGenTextures(1, &texture);
+            textures_.push_back(texture);
             glBindTexture(GL_TEXTURE_2D, texture);
             glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-            glTexImage2D(
-                GL_TEXTURE_2D,
-                0,
-                GL_RGBA,
-                decoded.width,
-                decoded.height,
-                0,
-                GL_RGBA,
-                GL_UNSIGNED_BYTE,
-                decoded.pixels.data());
+            jstring name = Utf8ToJString(env, path);
+            const jlong bytes = env->CallLongMethod(loader, upload, name,
+                static_cast<jboolean>(source_.IsAsset()), maximumTextureSize,
+                static_cast<jint>(std::min(width, height)));
+            env->DeleteLocalRef(name);
+            if (env->ExceptionCheck()) throw std::runtime_error("Live2D texture decode failed: " + path);
             glGenerateMipmap(GL_TEXTURE_2D);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -453,16 +478,16 @@ public:
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
             const GLenum error = glGetError();
             if (texture == 0 || error != GL_NO_ERROR) {
-                if (texture != 0) glDeleteTextures(1, &texture);
-                throw std::runtime_error("Live2D texture upload failed: " + decoded.fileName);
+                throw std::runtime_error("Live2D texture upload failed: " + path);
             }
-            textures_.push_back(texture);
-            renderer->BindTexture(decoded.index, texture);
+            textureBaseBytes_ += bytes;
+            renderer->BindTexture(i, texture);
         }
         glBindTexture(GL_TEXTURE_2D, 0);
     }
 
     void ReleaseGraphics() {
+        textureBaseBytes_ = 0;
         if (!textures_.empty()) {
             glDeleteTextures(static_cast<GLsizei>(textures_.size()), textures_.data());
             textures_.clear();
@@ -471,77 +496,135 @@ public:
     }
 
     void Resize(csmUint32 width, csmUint32 height) {
-        surfaceWidth_ = std::max<csmUint32>(1U, width);
-        surfaceHeight_ = std::max<csmUint32>(1U, height);
-        SetRenderTargetSize(surfaceWidth_, surfaceHeight_);
+        SetRenderTargetSize(width, height);
+        const float displayRatio = static_cast<float>(height) / width;
+        auto& framing = setting_->GetJsonPointer()->GetRoot()["Talk2uPortraitScale"];
+        const float portraitScale = displayRatio > 1.4F && framing.IsFloat()
+            ? std::clamp(framing.ToFloat(), 1.0F, 1.5F) : 1.0F;
+        projection_.LoadIdentity();
+        if (_model->GetCanvasHeight() / _model->GetCanvasWidth() < displayRatio) {
+            _modelMatrix->SetWidth(2.0F * portraitScale);
+            projection_.Scale(1.0F, 1.0F / displayRatio);
+        } else {
+            _modelMatrix->SetHeight(2.0F * portraitScale);
+            projection_.Scale(displayRatio, 1.0F);
+        }
+        projection_.MultiplyByMatrix(_modelMatrix);
+        GetRenderer<CubismRenderer_OpenGLES2>()->SetMvpMatrix(&projection_);
     }
 
     void Update(csmFloat32 deltaTime) {
-        _motionUpdated = false;
+        motionOwnsBlink_ = false;
+        const float mouthTarget = speaking_ ? mouth_ : 0.0F;
+        jaw_ += (mouthTarget - jaw_) * (1.0F - std::exp(-deltaTime * (mouthTarget > jaw_ ? 32.0F : 18.0F)));
+        speechWeight_ += ((speaking_ ? 1.0F : 0.0F) - speechWeight_) * (1.0F - std::exp(-deltaTime * 14.0F));
+        _model->LoadParameters();
         if (!reducedMotion_) {
             idleTime_ += deltaTime;
-            _model->LoadParameters();
             if (_motionManager->IsFinished()) StartMotion("Idle", 0, kPriorityIdle);
-            _motionUpdated = _motionManager->UpdateMotion(_model, deltaTime);
+            motionOwnsBlink_ = _motionManager->UpdateMotion(_model, deltaTime) && !naturalBlink_;
             _model->SaveParameters();
+            if (headMotionScale_ < 1.0F && activeMotionGroup_ != "Dance") {
+                // Scale the authored pose once, outside the saved motion basis.
+                for (auto index : {angleXIndex_, angleZIndex_}) {
+                    _model->MultiplyParameterValue(index, headMotionScale_);
+                }
+            }
             ApplyProceduralMotion();
-            ApplyGaze(deltaTime);
             _updateScheduler.OnLateUpdate(_model, deltaTime);
+            ApplyGaze(deltaTime);
+            if (expressionRemaining_ > 0 && (expressionRemaining_ -= deltaTime) <= 0) ResetExpression();
+        } else if (naturalBlink_) {
+            for (csmUint32 i = 0; i < eyeBlinkIds_.GetSize(); ++i) {
+                _model->SetParameterValue(eyeBlinkIds_[i], 1.0F);
+            }
         }
-        const csmFloat32 mouth = speaking_ ? mouth_ : 0.0F;
-        for (csmUint32 index = 0; index < lipSyncIds_.GetSize(); ++index) {
-            _model->SetParameterValue(lipSyncIds_[index], mouth);
+        const float weight = reducedMotion_ ? (speaking_ ? 1.0F : 0.0F) : speechWeight_;
+        if (weight > 0.001F) {
+            for (const auto index : lipSyncIndices_) {
+                _model->SetParameterValue(index, reducedMotion_ ? mouthTarget : jaw_, weight);
+            }
         }
         _model->Update();
     }
 
     void Draw() {
-        if (surfaceWidth_ == 0 || surfaceHeight_ == 0) return;
-        CubismMatrix44 projection;
-        const float displayRatio = static_cast<float>(surfaceHeight_) /
-            static_cast<float>(surfaceWidth_);
-        const float canvasRatio = _model->GetCanvasHeight() / _model->GetCanvasWidth();
-        if (canvasRatio < displayRatio) {
-            _modelMatrix->SetWidth(2.0F);
-            projection.Scale(1.0F, static_cast<float>(surfaceWidth_) /
-                static_cast<float>(surfaceHeight_));
-        } else {
-            _modelMatrix->SetHeight(2.0F);
-            projection.Scale(static_cast<float>(surfaceHeight_) /
-                static_cast<float>(surfaceWidth_), 1.0F);
+        GetRenderer<CubismRenderer_OpenGLES2>()->DrawModel();
+    }
+
+    std::string HitTest(float screenX, float screenY) {
+        const float x = projection_.InvertTransformX(2 * screenX - 1);
+        const float y = projection_.InvertTransformY(1 - 2 * screenY);
+        for (const auto& mesh : hitMeshes_) {
+            if (mesh.visibleOnly && (!_model->GetDrawableDynamicFlagIsVisible(mesh.drawable) ||
+                _model->GetDrawableOpacity(mesh.drawable) < 0.15F)) continue;
+            const auto* vertices = _model->GetDrawableVertexPositions(mesh.drawable);
+            const auto* indices = _model->GetDrawableVertexIndices(mesh.drawable);
+            const int count = _model->GetDrawableVertexIndexCount(mesh.drawable);
+            for (int i = 0; i + 2 < count; i += 3) {
+                const auto ia = indices[i], ib = indices[i + 1], ic = indices[i + 2];
+                const auto a = vertices[ia], b = vertices[ib], c = vertices[ic];
+                const auto cross = [x, y](auto p, auto q) {
+                    return (q.X - p.X) * (y - p.Y) - (q.Y - p.Y) * (x - p.X);
+                };
+                const float ab = cross(a, b), bc = cross(b, c), ca = cross(c, a);
+                const float total = ab + bc + ca;
+                if (std::abs(total) < 1e-9F ||
+                    !((ab >= 0 && bc >= 0 && ca >= 0) || (ab <= 0 && bc <= 0 && ca <= 0))) continue;
+                // Interpolate in the original hit mesh, so authored subregions
+                // follow bends and rotation even while a motion is playing.
+                if (!mesh.regions.empty()) {
+                    const auto& rest = mesh.restCoordinates;
+                    const float u = (bc * rest[ia].first + ca * rest[ib].first + ab * rest[ic].first) / total;
+                    const float v = (bc * rest[ia].second + ca * rest[ib].second + ab * rest[ic].second) / total;
+                    for (const auto& region : mesh.regions) {
+                        if (u >= region.left && u <= region.right && v >= region.bottom && v <= region.top) {
+                            return region.name;
+                        }
+                    }
+                }
+                return mesh.name;
+            }
         }
-        projection.MultiplyByMatrix(_modelMatrix);
-        auto* renderer = GetRenderer<CubismRenderer_OpenGLES2>();
-        renderer->SetMvpMatrix(&projection);
-        renderer->DrawModel();
+        return "";
     }
 
     bool StartMotion(const std::string& group, csmInt32 index, csmInt32 priority) {
         const auto item = motions_.find(MotionKey(group, index));
         if (item == motions_.end()) return false;
+        if (!_motionManager->IsFinished() && activeMotionGroup_ == group && activeMotionIndex_ == index &&
+            (group == "Idle" || idleTime_ - lastMotionStart_ < 0.30F)) return true;
         if (priority == kPriorityForce) {
             _motionManager->SetReservePriority(priority);
         } else if (!_motionManager->ReserveMotion(priority)) {
             return false;
         }
         _motionManager->StartMotionPriority(item->second, false, priority);
+        activeMotionGroup_ = group;
+        activeMotionIndex_ = index;
+        lastMotionStart_ = idleTime_;
         return true;
     }
 
     bool SetExpression(const std::string& name) {
         const auto item = expressions_.find(name);
         if (item == expressions_.end()) return false;
-        _expressionManager->StartMotion(item->second, false);
+        if (activeExpression_ != item->second) _expressionManager->StartMotion(item->second, false);
+        activeExpression_ = item->second;
+        expressionRemaining_ = 4.2F;
         return true;
     }
 
     void ResetExpression() {
-        _expressionManager->StopAllMotions();
+        if (activeExpression_ && neutralExpression_) _expressionManager->StartMotion(neutralExpression_, false);
+        activeExpression_ = nullptr;
+        expressionRemaining_ = 0;
     }
 
     void SetReducedMotion(bool value) { reducedMotion_ = value; }
 
-    void SetGaze(float x, float y) {
+    void SetGaze(float x, float y, bool tracking) {
+        tracking_ = tracking;
         gazeTargetX_ = std::isfinite(x) ? std::clamp(x, -1.0F, 1.0F) : 0.0F;
         gazeTargetY_ = std::isfinite(y) ? std::clamp(y, -1.0F, 1.0F) : 0.0F;
     }
@@ -566,25 +649,137 @@ public:
         return output.str();
     }
 
+    std::string NaturalCapabilities() const {
+        std::ostringstream output;
+        output << std::boolalpha << "{\"eyeBlink\":" << (_eyeBlink != nullptr)
+               << ",\"breath\":" << (_breath != nullptr) << ",\"physics\":" << (_physics != nullptr)
+               << ",\"pose\":" << (_pose != nullptr) << ",\"lipSync\":" << (lipSyncIds_.GetSize() > 0) << '}';
+        return output.str();
+    }
+
+    std::string PerformanceState() const {
+        std::ostringstream output;
+        output << "{\"motionGroup\":\"" << JsonEscape(activeMotionGroup_.c_str())
+               << "\",\"textureBaseBytes\":" << textureBaseBytes_
+               << ",\"headYaw\":" << _model->GetParameterValue(angleXIndex_)
+               << ",\"headRoll\":" << _model->GetParameterValue(angleZIndex_)
+               << ",\"eyeOpen\":" << (eyeBlinkIds_.GetSize() ? _model->GetParameterValue(eyeBlinkIds_[0]) : 0.0F)
+               << ",\"mouthOpen\":" << (lipSyncIds_.GetSize() > 0 ? _model->GetParameterValue(lipSyncIds_[0]) : 0.0F)
+               << '}';
+        return output.str();
+    }
+
 private:
+    void LoadHitMeshes() {
+        _model->Update();
+        // Many models only author hit areas for the head and torso. Use the
+        // animated art itself for limbs so taps in empty space pass through.
+        std::vector<HitMesh> bodyFallback;
+        float legBottom = std::numeric_limits<float>::max();
+        float legTop = -legBottom;
+        for (int d = 0; d < _model->GetDrawableCount(); ++d) {
+            bool authored = false;
+            for (int i = 0; i < setting_->GetHitAreasCount(); ++i) {
+                if (setting_->GetHitAreaId(i) == _model->GetDrawableId(d)) { authored = true; break; }
+            }
+            if (authored) continue;
+            const int part = _model->GetDrawableParentPartIndex(d);
+            if (part < 0) continue;
+            std::string label = _model->GetPartId(part)->GetString().GetRawString();
+            std::transform(label.begin(), label.end(), label.begin(), [](unsigned char c) { return std::tolower(c); });
+            const auto has = [&](const char* word) { return label.find(word) != std::string::npos; };
+            const char* region = has("foot") || has("shoe") ? "foot" : has("leg") ? "leg" :
+                has("hand") || has("arml") || has("armr") ? "hand" :
+                has("face") || has("head") ? "head" : has("skirt") || has("body") ? "body" : nullptr;
+            if (!region) continue;
+            HitMesh mesh{d, region, {}, {}, true};
+            if (mesh.name == "head" || mesh.name == "body") {
+                bodyFallback.push_back(std::move(mesh));
+                continue;
+            }
+            if (mesh.name == "leg") {
+                const auto* vertices = _model->GetDrawableVertexPositions(d);
+                for (int i = 0; i < _model->GetDrawableVertexCount(d); ++i) {
+                    legBottom = std::min(legBottom, vertices[i].Y);
+                    legTop = std::max(legTop, vertices[i].Y);
+                    mesh.restCoordinates.emplace_back(0, vertices[i].Y);
+                }
+            }
+            hitMeshes_.push_back(std::move(mesh));
+        }
+        for (auto& mesh : hitMeshes_) {
+            if (mesh.name == "leg" && legTop > legBottom) {
+                mesh.regions.push_back({"foot", -1, legBottom, 1, legBottom + (legTop - legBottom) * 0.2F});
+            }
+        }
+        auto& areas = setting_->GetJsonPointer()->GetRoot()["HitAreas"];
+        for (int i = 0; i < setting_->GetHitAreasCount(); ++i) {
+            const auto id = setting_->GetHitAreaId(i);
+            const int drawable = _model->GetDrawableIndex(id);
+            if (drawable < 0) continue;
+            const char* name = setting_->GetHitAreaName(i);
+            std::string label = name && *name ? name : id->GetString().GetRawString();
+            std::transform(label.begin(), label.end(), label.begin(), [](unsigned char ch) { return std::tolower(ch); });
+            HitMesh mesh{drawable, "body", {}, {}};
+            for (const char* region : {"head", "chest", "pelvis", "hand", "leg", "foot"}) {
+                if (label.find(region) != std::string::npos) mesh.name = region;
+            }
+            auto& regions = areas[i]["Talk2uRegions"];
+            for (int j = 0; regions.IsArray() && j < regions.GetSize(); ++j) {
+                auto& entry = regions[j];
+                auto& bounds = entry["Bounds"];
+                if (!entry["Name"].IsString() || !bounds.IsArray() || bounds.GetSize() != 4) continue;
+                mesh.regions.push_back({entry["Name"].GetRawString(), bounds[0].ToFloat(), bounds[1].ToFloat(),
+                    bounds[2].ToFloat(), bounds[3].ToFloat()});
+            }
+            const int count = _model->GetDrawableVertexCount(drawable);
+            if (count <= 0) continue;
+            if (!mesh.regions.empty()) {
+                const auto* points = _model->GetDrawableVertexPositions(drawable);
+                auto low = points[0], high = points[0];
+                for (int k = 1; k < count; ++k) {
+                    low.X = std::min(low.X, points[k].X); high.X = std::max(high.X, points[k].X);
+                    low.Y = std::min(low.Y, points[k].Y); high.Y = std::max(high.Y, points[k].Y);
+                }
+                for (int k = 0; k < count; ++k) {
+                    mesh.restCoordinates.emplace_back((points[k].X - low.X) / std::max(1e-6F, high.X - low.X),
+                        (points[k].Y - low.Y) / std::max(1e-6F, high.Y - low.Y));
+                }
+            }
+            hitMeshes_.push_back(std::move(mesh));
+        }
+        for (auto& mesh : bodyFallback) hitMeshes_.push_back(std::move(mesh));
+    }
+
     static std::string MotionKey(const std::string& group, csmInt32 index) {
         return group + '\x1f' + std::to_string(index);
     }
 
     void LoadContent() {
-        const std::vector<csmByte> settingBytes = source_.ReadSetting();
-        setting_ = std::make_unique<CubismModelSettingJson>(
-            settingBytes.data(), static_cast<csmSizeInt>(settingBytes.size()));
+        {
+            const auto bytes = source_.ReadSetting();
+            setting_ = std::make_unique<CubismModelSettingJson>(bytes.data(), static_cast<csmSizeInt>(bytes.size()));
+        }
+        if (!setting_->GetJsonPointer()) {
+            throw std::runtime_error("Cubism could not parse model3.json");
+        }
         const char* modelFile = setting_->GetModelFileName();
         if (modelFile == nullptr || *modelFile == '\0') {
             throw std::runtime_error("Live2D model3.json has no Moc file");
         }
-        const std::vector<csmByte> moc = source_.Read(modelFile);
-        LoadModel(moc.data(), static_cast<csmSizeInt>(moc.size()), true);
+        {
+            const auto moc = source_.Read(modelFile);
+            LoadModel(moc.data(), static_cast<csmSizeInt>(moc.size()), true);
+        }
         if (_model == nullptr || _modelMatrix == nullptr) {
             throw std::runtime_error("Cubism Core rejected the Moc file");
         }
+        LoadHitMeshes();
 
+        if (setting_->GetExpressionCount() > 0) {
+            constexpr char neutral[] = R"({"Type":"Live2D Expression","FadeInTime":0.32,"FadeOutTime":0.32,"Parameters":[]})";
+            neutralExpression_ = LoadExpression(reinterpret_cast<const csmByte*>(neutral), sizeof(neutral) - 1, "neutral");
+        }
         for (csmInt32 index = 0; index < setting_->GetExpressionCount(); ++index) {
             const char* name = setting_->GetExpressionName(index);
             const char* file = setting_->GetExpressionFileName(index);
@@ -617,18 +812,21 @@ private:
             }
         }
 
+        auto& root = setting_->GetJsonPointer()->GetRoot();
+        naturalBlink_ = root["Talk2uNaturalBlink"].ToBoolean(false);
+        headMotionScale_ = std::clamp(root["Talk2uHeadMotionScale"].ToFloat(1.0F), 0.0F, 1.0F);
         if (setting_->GetEyeBlinkParameterCount() > 0) {
             _eyeBlink = Csm::CubismEyeBlink::Create(setting_.get());
             _updateScheduler.AddUpdatableList(
-                CSM_NEW Csm::CubismEyeBlinkUpdater(_motionUpdated, *_eyeBlink));
+                CSM_NEW Csm::CubismEyeBlinkUpdater(motionOwnsBlink_, *_eyeBlink));
         }
 
         _breath = CubismBreath::Create();
         csmVector<CubismBreath::BreathParameterData> breath;
         auto* ids = CubismFramework::GetIdManager();
-        breath.PushBack({ids->GetId(Csm::DefaultParameterId::ParamAngleX), 0.0F, 15.0F, 6.5345F, 0.5F});
-        breath.PushBack({ids->GetId(Csm::DefaultParameterId::ParamAngleY), 0.0F, 8.0F, 3.5345F, 0.5F});
-        breath.PushBack({ids->GetId(Csm::DefaultParameterId::ParamAngleZ), 0.0F, 10.0F, 5.5345F, 0.5F});
+        breath.PushBack({ids->GetId(Csm::DefaultParameterId::ParamAngleX), 0.0F, 15.0F * headMotionScale_, 6.5345F, 0.5F});
+        breath.PushBack({ids->GetId(Csm::DefaultParameterId::ParamAngleY), 0.0F, 8.0F * headMotionScale_, 3.5345F, 0.5F});
+        breath.PushBack({ids->GetId(Csm::DefaultParameterId::ParamAngleZ), 0.0F, 10.0F * headMotionScale_, 5.5345F, 0.5F});
         breath.PushBack({ids->GetId(Csm::DefaultParameterId::ParamBodyAngleX), 0.0F, 4.0F, 15.5345F, 0.5F});
         breath.PushBack({ids->GetId(Csm::DefaultParameterId::ParamBreath), 0.5F, 0.5F, 3.2345F, 0.5F});
         _breath->SetParameters(breath);
@@ -644,7 +842,9 @@ private:
             eyeBlinkIds_.PushBack(setting_->GetEyeBlinkParameterId(index));
         }
         for (csmInt32 index = 0; index < setting_->GetLipSyncParameterCount(); ++index) {
-            lipSyncIds_.PushBack(setting_->GetLipSyncParameterId(index));
+            const auto id = setting_->GetLipSyncParameterId(index);
+            lipSyncIds_.PushBack(id);
+            lipSyncIndices_.push_back(_model->GetParameterIndex(id));
         }
 
         csmMap<csmString, csmFloat32> layout;
@@ -687,59 +887,6 @@ private:
         _initialized = true;
     }
 
-    void DecodeTextures() {
-        decodedTextures_.reserve(static_cast<size_t>(setting_->GetTextureCount()));
-        for (csmInt32 index = 0; index < setting_->GetTextureCount(); ++index) {
-            const char* fileName = setting_->GetTextureFileName(index);
-            if (fileName == nullptr || *fileName == '\0') continue;
-            const std::vector<csmByte> encoded = source_.Read(fileName);
-            if (encoded.size() > static_cast<size_t>(INT_MAX)) {
-                throw std::runtime_error("Live2D PNG is too large: " + std::string(fileName));
-            }
-            int width = 0;
-            int height = 0;
-            int channels = 0;
-            // Validate dimensions before STB allocates/decompresses untrusted data.
-            if (encoded.size() > static_cast<size_t>(INT_MAX) ||
-                !stbi_info_from_memory(encoded.data(), static_cast<int>(encoded.size()),
-                    &width, &height, &channels) ||
-                width <= 0 || height <= 0 || width > 4096 || height > 4096) {
-                throw std::runtime_error("Live2D texture dimensions are invalid: " +
-                    std::string(fileName));
-            }
-            unsigned char* decoded = stbi_load_from_memory(
-                encoded.data(),
-                static_cast<int>(encoded.size()),
-                &width,
-                &height,
-                &channels,
-                STBI_rgb_alpha);
-            if (decoded == nullptr) {
-                throw std::runtime_error("Live2D PNG decode failed: " + std::string(fileName));
-            }
-            if (width <= 0 || height <= 0 || width > 4096 || height > 4096) {
-                stbi_image_free(decoded);
-                throw std::runtime_error(
-                    "Live2D texture exceeds 4096x4096: " + std::string(fileName));
-            }
-            const size_t byteCount = static_cast<size_t>(width) *
-                static_cast<size_t>(height) * 4U;
-            std::vector<unsigned char> pixels(decoded, decoded + byteCount);
-            stbi_image_free(decoded);
-            for (size_t offset = 0; offset < pixels.size(); offset += 4U) {
-                const unsigned int alpha = pixels[offset + 3U];
-                pixels[offset] = static_cast<unsigned char>(
-                    (pixels[offset] * alpha + 127U) / 255U);
-                pixels[offset + 1U] = static_cast<unsigned char>(
-                    (pixels[offset + 1U] * alpha + 127U) / 255U);
-                pixels[offset + 2U] = static_cast<unsigned char>(
-                    (pixels[offset + 2U] * alpha + 127U) / 255U);
-            }
-            decodedTextures_.push_back({
-                static_cast<csmUint32>(index), width, height, fileName, std::move(pixels)});
-        }
-    }
-
     csmInt32 ParameterIndex(const csmChar* id) const {
         if (_model == nullptr) return -1;
         return _model->GetParameterIndex(
@@ -766,38 +913,51 @@ private:
         AddParameter(angleZIndex_, std::sin(t * 0.37F) * 0.9F);
         AddParameter(eyeBallXIndex_, std::sin(t * 0.17F + 2.1F) * 0.18F);
         AddParameter(eyeBallYIndex_, std::sin(t * 0.21F + 0.7F) * 0.12F);
-        if (speaking_) {
-            const csmFloat32 energy = std::clamp(mouth_, 0.0F, 1.0F);
-            AddParameter(bodyAngleXIndex_, (energy - 0.35F) * 0.9F);
-            AddParameter(bodyAngleZIndex_, (energy - 0.35F) * 0.5F);
-            AddParameter(angleYIndex_, energy * 0.8F);
+        if (speechWeight_ > 0.001F) {
+            AddParameter(bodyAngleXIndex_, (jaw_ - 0.35F) * 0.9F * speechWeight_);
+            AddParameter(bodyAngleZIndex_, (jaw_ - 0.35F) * 0.5F * speechWeight_);
+            AddParameter(angleYIndex_, jaw_ * 0.8F * speechWeight_);
         }
     }
 
     void ApplyGaze(csmFloat32 deltaTime) {
-        const float blend = 1.0F - std::exp(-deltaTime * 8.0F);
-        gazeX_ += (gazeTargetX_ - gazeX_) * blend;
-        gazeY_ += (gazeTargetY_ - gazeY_) * blend;
-        AddParameter(eyeBallXIndex_, gazeX_ * 0.65F);
-        AddParameter(eyeBallYIndex_, -gazeY_ * 0.65F);
-        AddParameter(angleXIndex_, gazeX_ * 12.0F);
-        AddParameter(angleYIndex_, -gazeY_ * 8.0F);
+        const float eyes = 1.0F - std::exp(-deltaTime * 13.0F);
+        const float head = 1.0F - std::exp(-deltaTime * 5.0F);
+        gazeX_ += (gazeTargetX_ - gazeX_) * eyes;
+        gazeY_ += (gazeTargetY_ - gazeY_) * eyes;
+        headX_ += (gazeX_ - headX_) * head;
+        headY_ += (gazeY_ - headY_) * head;
+        attention_ += ((tracking_ ? 1.0F : 0.0F) - attention_) * (tracking_ ? eyes : head);
+        if (attention_ < 0.001F) return;
+        _model->SetParameterValue(eyeBallXIndex_, gazeX_ * 0.85F, attention_);
+        _model->SetParameterValue(eyeBallYIndex_, -gazeY_ * 0.75F, attention_);
+        _model->SetParameterValue(angleXIndex_, headX_ * 18.0F, attention_ * 0.72F);
+        _model->SetParameterValue(angleYIndex_, -headY_ * 12.0F, attention_ * 0.65F);
     }
 
     bool reducedMotion_ = false;
+    bool tracking_ = false;
+    float attention_ = 0, expressionRemaining_ = 0;
+    CubismMatrix44 projection_;
     float gazeX_ = 0.0F, gazeY_ = 0.0F;
+    float headX_ = 0.0F, headY_ = 0.0F;
     float gazeTargetX_ = 0.0F, gazeTargetY_ = 0.0F;
     ModelSource source_;
     std::unique_ptr<CubismModelSettingJson> setting_;
     std::unordered_map<std::string, ACubismMotion*> motions_;
     std::unordered_map<std::string, ACubismMotion*> expressions_;
-    std::vector<DecodedTexture> decodedTextures_;
+    int64_t textureBaseBytes_ = 0;
+    std::vector<HitMesh> hitMeshes_;
     csmVector<CubismIdHandle> eyeBlinkIds_;
     csmVector<CubismIdHandle> lipSyncIds_;
     std::vector<GLuint> textures_;
-    csmUint32 surfaceWidth_ = 1;
-    csmUint32 surfaceHeight_ = 1;
+    std::vector<csmInt32> lipSyncIndices_;
     csmFloat32 mouth_ = 0.0F;
+    float jaw_ = 0.0F, speechWeight_ = 0.0F, lastMotionStart_ = 0.0F;
+    ACubismMotion* activeExpression_ = nullptr;
+    ACubismMotion* neutralExpression_ = nullptr;
+    int activeMotionIndex_ = -1;
+    std::string activeMotionGroup_;
     csmFloat32 idleTime_ = 0.0F;
     csmInt32 angleXIndex_ = -1;
     csmInt32 angleYIndex_ = -1;
@@ -807,14 +967,15 @@ private:
     csmInt32 eyeBallXIndex_ = -1;
     csmInt32 eyeBallYIndex_ = -1;
     bool speaking_ = false;
-    bool _motionUpdated = false;
+    bool naturalBlink_ = false, motionOwnsBlink_ = false;
+    float headMotionScale_ = 1.0F;
 };
 
 class Session {
 public:
-    Session(AAssetManager* assets, std::string modelPath, uint32_t backgroundColor)
+    Session(AAssetManager* assets, std::string modelPath, std::string resourceRoot, uint32_t backgroundColor)
         : assets_(assets),
-          source_(assets, std::move(modelPath)),
+          source_(assets, std::move(modelPath), std::move(resourceRoot)),
           clearRed_(static_cast<float>((backgroundColor >> 16U) & 0xffU) / 255.0F),
           clearGreen_(static_cast<float>((backgroundColor >> 8U) & 0xffU) / 255.0F),
           clearBlue_(static_cast<float>(backgroundColor & 0xffU) / 255.0F) {}
@@ -837,9 +998,10 @@ public:
         if (!model_) model_ = std::make_unique<NativeModel>(source_);
     }
 
-    void SurfaceCreated(JNIEnv* environment, jobject surface, csmUint32 width, csmUint32 height) {
+    void SurfaceCreated(JNIEnv* environment, jobject surface, csmUint32 width, csmUint32 height, jobject loader) {
         ready_ = false;
         frameCount_ = 0;
+        ResetFrameIntervals();
         consecutiveGlErrors_ = 0;
         width_ = std::max<csmUint32>(1U, width);
         height_ = std::max<csmUint32>(1U, height);
@@ -856,9 +1018,9 @@ public:
         glVersion_ = version;
         EnableGlDebugMessages();
         if (!model_) throw std::runtime_error("Live2D model preparation is incomplete");
-        model_->CreateGraphics(width_, height_);
+        graphicsActive_ = true; // Partial uploads also need cleanup in this context.
+        model_->CreateGraphics(environment, loader, width_, height_);
         model_->Resize(width_, height_);
-        graphicsActive_ = true;
         InitializeGpuTimers();
         glClearColor(clearRed_, clearGreen_, clearBlue_, 1.0F);
         glClear(GL_COLOR_BUFFER_BIT);
@@ -899,7 +1061,7 @@ public:
         return released;
     }
 
-    void SurfaceChanged(csmUint32 width, csmUint32 height) {
+    void SurfaceChanged(JNIEnv* env, csmUint32 width, csmUint32 height, jobject loader) {
         if (!interop_.ready()) throw std::runtime_error("Vulkan presentation surface is unavailable");
         const csmUint32 nextWidth = std::max<csmUint32>(1U, width);
         const csmUint32 nextHeight = std::max<csmUint32>(1U, height);
@@ -914,7 +1076,7 @@ public:
         if (model_ && !graphicsActive_) {
             graphicsActive_ = true;
             try {
-                model_->CreateGraphics(width_, height_);
+                model_->CreateGraphics(env, loader, width_, height_);
                 InitializeGpuTimers();
             } catch (...) {
                 ReleaseGraphics();
@@ -943,10 +1105,14 @@ public:
             }
         };
         const auto now = std::chrono::steady_clock::now();
-        const float delta = std::clamp(
-            std::chrono::duration<float>(now - lastFrame_).count(),
-            1.0F / 240.0F,
-            0.1F);
+        const float interval = std::chrono::duration<float>(now - lastFrame_).count();
+        if (!reducedMotion_ && frameIntervalStarted_) {
+            frameIntervalsMs_[frameIntervalCursor_] = interval * 1000.0F;
+            frameIntervalCursor_ = (frameIntervalCursor_ + 1) % frameIntervalsMs_.size();
+            frameIntervalCount_ = std::min(frameIntervalCount_ + 1, frameIntervalsMs_.size());
+        }
+        frameIntervalStarted_ = true;
+        const float delta = std::clamp(interval, 1.0F / 240.0F, 0.1F);
         lastFrame_ = now;
         glDisable(GL_DEPTH_TEST);
         glDisable(GL_CULL_FACE);
@@ -985,13 +1151,21 @@ public:
     }
 
     void SetRenderPolicy(bool active, bool reducedMotion) {
-        if (active != active_) lastFrame_ = std::chrono::steady_clock::now();
+        if (active != active_ || reducedMotion != reducedMotion_) {
+            lastFrame_ = std::chrono::steady_clock::now();
+            ResetFrameIntervals();
+        }
         active_ = active;
+        reducedMotion_ = reducedMotion;
         if (model_) model_->SetReducedMotion(reducedMotion);
     }
 
-    void SetGaze(float x, float y) {
-        if (model_) model_->SetGaze(x, y);
+    std::string HitTest(float x, float y) {
+        return ready_ && active_ && frameCount_ > 0 ? model_->HitTest(x, y) : "";
+    }
+
+    void SetGaze(float x, float y, bool tracking) {
+        if (model_) model_->SetGaze(x, y, tracking);
     }
 
     void SetMouth(float value) {
@@ -1039,16 +1213,33 @@ public:
                << "\"Cubism OpenGL ES -> AHardwareBuffer -> Vulkan\"," 
                << "\"hardwareRequired\":true,\"presentationBackend\":\"Vulkan swapchain\"},"
                << "\"frameCount\":" << frameCount_ << ','
+               << "\"frameIntervals\":" << FrameIntervalDiagnostics() << ','
+               << "\"performance\":" << (model_ ? model_->PerformanceState() : "{}") << ','
                << "\"lipSyncIds\":" << (model_ ? model_->LipSyncJson() : "[]") << ','
-               << "\"cueCoverage\":[\"neutral\",\"greeting\",\"wave\",\"nod\","
-               << "\"hug\",\"talking\",\"talkingSoft\",\"emphasis\",\"thinking\","
-               << "\"dramatic\",\"happy\",\"sad\",\"angry\",\"shy\",\"surprise\"],"
-               << "\"naturalCapabilities\":{\"eyeBlink\":true,\"breath\":true,"
-               << "\"physics\":true,\"pose\":true,\"lipSync\":true}}";
+               << "\"naturalCapabilities\":" << (model_ ? model_->NaturalCapabilities() : "{}") << '}';
         return output.str();
     }
 
 private:
+    void ResetFrameIntervals() {
+        frameIntervalStarted_ = false;
+        frameIntervalCount_ = frameIntervalCursor_ = 0;
+    }
+
+    std::string FrameIntervalDiagnostics() const {
+        auto sample = frameIntervalsMs_;
+        std::sort(sample.begin(), sample.begin() + frameIntervalCount_);
+        std::ostringstream out;
+        out << "{\"samples\":" << frameIntervalCount_;
+        if (frameIntervalCount_ > 0) {
+            out << ",\"p50Ms\":" << sample[(frameIntervalCount_ - 1) / 2]
+                << ",\"p95Ms\":" << sample[(frameIntervalCount_ * 95 + 99) / 100 - 1]
+                << ",\"maxMs\":" << sample[frameIntervalCount_ - 1];
+        }
+        out << '}';
+        return out.str();
+    }
+
     void InitializeGpuTimers() {
         ReleaseGpuTimers();
         const char* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
@@ -1162,6 +1353,9 @@ private:
     bool ready_ = false;
     bool graphicsActive_ = false;
     uint64_t frameCount_ = 0;
+    std::array<float, 240> frameIntervalsMs_{};
+    size_t frameIntervalCount_ = 0, frameIntervalCursor_ = 0;
+    bool frameIntervalStarted_ = false, reducedMotion_ = false;
     uint32_t consecutiveGlErrors_ = 0;
     std::array<GLuint, 4> gpuQueries_{};
     std::array<bool, 4> gpuQueryPending_{};
@@ -1219,18 +1413,25 @@ void Invoke(JNIEnv* environment, Action action) {
 
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_com_blue_talk2u_Live2dNativeBridge_nativeLatestMocVersion(JNIEnv*, jobject) {
+    return static_cast<jint>(Live2D::Cubism::Core::csmGetLatestMocVersion());
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_blue_talk2u_Live2dNativeBridge_nativeCreate(
     JNIEnv* environment,
     jobject,
     jobject assetManager,
     jstring modelPath,
+    jstring resourceRoot,
     jint backgroundColor) {
     try {
         AAssetManager* assets = AAssetManager_fromJava(environment, assetManager);
         auto session = std::make_unique<Session>(
             assets,
             JStringToUtf8(environment, modelPath),
+            JStringToUtf8(environment, resourceRoot),
             static_cast<uint32_t>(backgroundColor));
         std::lock_guard<std::mutex> lock(sessionsMutex);
         const jlong handle = nextSession++;
@@ -1268,7 +1469,8 @@ Java_com_blue_talk2u_Live2dNativeBridge_nativeSurfaceCreated(
     jlong handle,
     jobject surface,
     jint width,
-    jint height) {
+    jint height,
+    jobject loader) {
     try {
         std::lock_guard<std::mutex> lock(sessionsMutex);
         Session& session = FindSession(handle);
@@ -1281,7 +1483,7 @@ Java_com_blue_talk2u_Live2dNativeBridge_nativeSurfaceCreated(
                 environment,
                 surface,
                 static_cast<csmUint32>(std::max(1, width)),
-                static_cast<csmUint32>(std::max(1, height)));
+                static_cast<csmUint32>(std::max(1, height)), loader);
             graphicsOwner = &session;
         } catch (...) {
             ReleaseSessionGraphics(session);
@@ -1306,11 +1508,12 @@ Java_com_blue_talk2u_Live2dNativeBridge_nativeSurfaceChanged(
     jobject,
     jlong handle,
     jint width,
-    jint height) {
+    jint height,
+    jobject loader) {
     Invoke(environment, [&] {
-        FindSession(handle).SurfaceChanged(
+        FindSession(handle).SurfaceChanged(environment,
             static_cast<csmUint32>(std::max(1, width)),
-            static_cast<csmUint32>(std::max(1, height)));
+            static_cast<csmUint32>(std::max(1, height)), loader);
     });
 }
 
@@ -1336,8 +1539,16 @@ Java_com_blue_talk2u_Live2dNativeBridge_nativeSetRenderPolicy(
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_blue_talk2u_Live2dNativeBridge_nativeSetGaze(
+    JNIEnv* environment, jobject, jlong handle, jfloat x, jfloat y, jboolean tracking) {
+    Invoke(environment, [&] { FindSession(handle).SetGaze(x, y, tracking == JNI_TRUE); });
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_blue_talk2u_Live2dNativeBridge_nativeHitTest(
     JNIEnv* environment, jobject, jlong handle, jfloat x, jfloat y) {
-    Invoke(environment, [&] { FindSession(handle).SetGaze(x, y); });
+    jstring area = nullptr;
+    Invoke(environment, [&] { area = Utf8ToJString(environment, FindSession(handle).HitTest(x, y)); });
+    return area;
 }
 
 extern "C" JNIEXPORT void JNICALL

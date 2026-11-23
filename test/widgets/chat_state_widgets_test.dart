@@ -55,7 +55,7 @@ void main() {
     await tester.pumpWidget(
       _app(ChatEmptyState(onChooseCharacter: () => chosen = true)),
     );
-    expect(find.byIcon(Icons.chat_bubble_outline_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.forum_rounded), findsOneWidget);
     await tester.tap(find.byIcon(Icons.person_add_rounded));
     expect(chosen, isTrue);
   });

@@ -76,7 +76,7 @@ The first context binary is the session entry point; `metadata.json`'s
 `model_id` is reported in diagnostics and in the settings card, so you can see
 which declared model a bundle identifies itself as.
 
-### 2.2 llama.cpp GGUF (`ArtifactKind.GGUF`) — Hexagon NPU; GPU/CPU only by explicit request
+### 2.2 llama.cpp GGUF (`ArtifactKind.GGUF`) on Hexagon, OpenCL and CPU
 
 A single `.gguf` file. `rust/src/api/gguf.rs` parses the header through JNI and
 the importer requires:
@@ -117,20 +117,15 @@ upstream release; the app accepts it because the header and tensor types are the
 Q4_0 contract. Q4_0 fits the per-session HTP address window; Q8_0 is larger and
 relies on the backend's mapping of weights in and out of the session.
 
-### 2.2.1 `auto`: NPU first, CPU fallback, never GPU
+### 2.2.1 Automatic GGUF backend selection
 
 The launcher uses `auto` by default. For a GGUF the candidate list is:
 
-1. the Hexagon NPU (`npu` → `HTP0`, `nGpuLayers = -1`);
-2. the CPU, only if the NPU candidate cannot be opened.
+1. Hexagon NPU (`npu` → `HTP0`, `nGpuLayers = -1`).
+2. OpenCL GPU when the driver and packaged backend are available.
+3. CPU if the preceding backends cannot open a session.
 
-The GPU is deliberately not in the automatic ladder; it remains an explicit
-`gpu` request for diagnostics. If the HTP backend is absent, the NPU session is
-destroyed, the reason is appended to `rejectedAccelerators`, and the CPU session
-is opened. The failure is visible in diagnostics and the UI labels the active
-backend `geniex-llamacpp-cpu`; a CPU turn is never marked as verified hardware
-acceleration. QAIRT bundles have no CPU runtime, so that path reports the NPU
-failure rather than hiding it.
+The runtime probes OpenCL when it reaches the GPU candidate. Diagnostics record failed attempts and the UI labels a CPU session `geniex-llamacpp-cpu`. QAIRT bundles require the QAIRT NPU runtime.
 
 At session open the Kotlin runtime asks the Rust GGML probe which backends the
 loaded llama.cpp plugin actually registered. The probe opens the already-mapped
@@ -198,7 +193,7 @@ four accelerators and proves the pieces it needs:
 | --- | --- | --- | --- |
 | QAIRT NPU | `geniex-qairt-npu` | QAIRT bundle, `SM8750`/`SM8850`, `libQnnHtp*.so`, HTP skel, FastRPC directory | session created with `ComputeUnitValue.NPU` on `RuntimeIdValue.QAIRT`, plugin version non-blank |
 | llama.cpp NPU | `geniex-llamacpp-npu` | GGUF Q4_0/Q8_0, `libggml-hexagon.so`, `libggml-htp-v81.so`, `ADSP_LIBRARY_PATH`, HTP v81 SoC | session created with `ComputeUnitValue.NPU` on `RuntimeIdValue.LLAMA_CPP`, `nGpuLayers = -1`, HTP backend present in the passive GGML probe |
-| GPU | `geniex-llamacpp-gpu` | GGUF, `libggml-opencl.so`, a loadable OpenCL driver | session created with `ComputeUnitValue.GPU`, `nGpuLayers = -1` |
+| GPU | `geniex-llamacpp-gpu` | GGUF, `libggml-opencl.so`, a loadable OpenCL driver | completed generation in a GPU session with `nGpuLayers = -1` and an enumerated OpenCL device |
 | CPU | `geniex-llamacpp-cpu` | GGUF | session created with `ComputeUnitValue.CPU`, `nGpuLayers = 0` |
 
 ### Why a GGUF can run on the NPU
@@ -228,11 +223,7 @@ Rules:
 
 - A QAIRT artifact selects the QAIRT NPU. Asking for the GPU with a QAIRT bundle
   installed is an error with a message that names the fix, not a silent switch.
-- A GGUF under `auto` targets **the NPU first and the CPU second**. The GPU is
-  not in the automatic ladder. Each NPU rejection is recorded in
-  `rejectedAccelerators` with its reason (missing HTP skel, HTP backend not
-  registered, unsupported SoC, ...), and a CPU fallback is opened only after the
-  NPU candidate fails. `gpu` and `cpu` remain explicit diagnostic choices.
+- GGUF `auto` tries HTP, OpenCL and CPU in order. `rejectedAccelerators` records the reason for each rejected candidate. Explicit `gpu` and `cpu` requests remain available for diagnostics.
 - The importer records `general.file_type`, its label and an `npuClean` flag.
   Only Q4_0/Q8_0 reach the store; every other quantization is rejected at import
   with a message naming the file's quantization. There is no `mixed CPU` session
@@ -328,7 +319,7 @@ contract we can rely on.
 | `no OpenCL driver is exposed` | vendor driver not readable by the app | use a QAIRT bundle, or request `cpu` explicitly for diagnostics |
 | `SM8750/SM8850 HTP v81 is required` | unsupported SoC for the NPU path | use a supported SoC or an explicit `cpu` diagnostic build |
 | `The GGUF is Q4_K_M` | the importer only accepts full-HTP quantizations | re-export as `Q4_0` or `Q8_0`; the importer rejects the file before it replaces the working model |
-| `The HTP GGML backend is not registered` | the NPU candidate failed and the CPU fallback was opened | inspect `rejectedAccelerators`; fix the AAR/packaging if NPU is required |
+| `The HTP GGML backend is not registered` | the NPU candidate failed | inspect `rejectedAccelerators` and the active backend to see whether OpenCL or CPU opened next |
 | empty reply, context exhausted | conversation longer than 4096 tokens | the runtime retries with the system prompt and the last 3 turns before failing |
 
 ## 7. Tests

@@ -72,9 +72,11 @@ internal object Live2dNativeBridge {
         System.loadLibrary("talk2u_live2d")
     }
 
+    external fun nativeLatestMocVersion(): Int
     external fun nativeCreate(
             assets: AssetManager,
             modelPath: String,
+            resourceRoot: String,
             backgroundColor: Int,
     ): Long
     external fun nativePrepare(handle: Long)
@@ -83,13 +85,15 @@ internal object Live2dNativeBridge {
             surface: Surface,
             width: Int,
             height: Int,
+            textures: Live2dTextures,
     )
-    external fun nativeSurfaceChanged(handle: Long, width: Int, height: Int)
+    external fun nativeSurfaceChanged(handle: Long, width: Int, height: Int, textures: Live2dTextures)
     external fun nativeSurfaceDestroyed(handle: Long)
     external fun nativeDrawFrame(handle: Long): Boolean
     external fun nativeSetRenderPolicy(handle: Long, active: Boolean, reducedMotion: Boolean)
     external fun nativeSetBackgroundColor(handle: Long, backgroundColor: Int)
-    external fun nativeSetGaze(handle: Long, x: Float, y: Float)
+    external fun nativeSetGaze(handle: Long, x: Float, y: Float, tracking: Boolean)
+    external fun nativeHitTest(handle: Long, x: Float, y: Float): String
     external fun nativeSetMouth(handle: Long, value: Float)
     external fun nativeSetSpeaking(handle: Long, value: Boolean)
     external fun nativeMotion(handle: Long, group: String, index: Int)
@@ -439,6 +443,7 @@ private class Live2dView(
     @Volatile private var backgroundColor =
             (creationParams["backgroundColor"] as? Number)?.toInt() ?: 0xffffffff.toInt()
     private val cues = loadCues(modelPath)
+    private val textures = Live2dTextures(context)
     private val resourceUsageSampler = ResourceUsageSampler().also { it.sample() }
     private val container = FrameLayout(context)
     private val preparationExecutor =
@@ -527,7 +532,19 @@ private class Live2dView(
                     handle,
                     (call.argument<Double>("x") ?: 0.0).toFloat(),
                     (call.argument<Double>("y") ?: 0.0).toFloat(),
+                    call.argument<Boolean>("tracking") == true,
                 )
+            }
+            "hitTest" -> {
+                val x = call.argument<Double>("x") ?: 0.0
+                val y = call.argument<Double>("y") ?: 0.0
+                val handle = nativeHandle
+                val view = renderView
+                if (view == null || disposed || retired || failed || handle <= 0) result.success("")
+                else view.queueEvent {
+                    val area = runCatching { Live2dNativeBridge.nativeHitTest(handle, x.toFloat(), y.toFloat()) }.getOrDefault("")
+                    mainHandler.post { result.success(area) }
+                }
             }
             "setMouth" ->
                     enqueue(result) { handle ->
@@ -628,6 +645,7 @@ private class Live2dView(
 
     private fun mergedDiagnostics(handle: Long): JSONObject {
         val details = JSONObject(Live2dNativeBridge.nativeDiagnostics(handle))
+        details.put("cueCoverage", org.json.JSONArray(cues.keys.toList()))
         val rendererDetails = details.getJSONObject("renderer")
         val platform =
                 rendererDetails.optJSONObject("platform")
@@ -732,6 +750,7 @@ private class Live2dView(
                             Live2dNativeBridge.nativeCreate(
                                     context.assets,
                                     modelPath,
+                                    resourceRoot(),
                                     backgroundColor,
                             )
                     check(handle > 0) { "Cubism Native session creation failed" }
@@ -774,7 +793,8 @@ private class Live2dView(
                                                     handle,
                                                     surface,
                                                     width,
-                                                    height
+                                                    height,
+                                                    textures,
                                             )
                                         }
                                                 .onSuccess {
@@ -791,7 +811,8 @@ private class Live2dView(
                                             Live2dNativeBridge.nativeSurfaceChanged(
                                                     handle,
                                                     width,
-                                                    height
+                                                    height,
+                                                    textures,
                                             )
                                         }
                                                 .onFailure { reportError(it, true) }
@@ -836,6 +857,16 @@ private class Live2dView(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                 ),
         )
+    }
+
+    private fun resourceRoot(): String {
+        if (modelPath.startsWith("asset:///")) return ""
+        val directory = File(modelPath).parentFile!!
+        val imports = File(context.filesDir, "live2d_models").canonicalFile
+        // Each immediate child holds one extracted archive. Models may reference
+        // shared textures or motions elsewhere inside that same archive.
+        return generateSequence(directory) { it.parentFile }
+            .firstOrNull { it.parentFile == imports }?.path ?: directory.path
     }
 
     private fun validateModelPath(value: String?): String {

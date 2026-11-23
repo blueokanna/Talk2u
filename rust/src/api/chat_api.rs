@@ -311,7 +311,48 @@ pub fn search_memories(
     let summaries = memory
         .load_memory_index(&conversation_id)
         .unwrap_or_default();
-    MemoryEngine::search_memories(&query, &summaries, top_k)
+    let mut results = MemoryEngine::search_memories(&query, &summaries, top_k);
+    if results.len() < top_k
+        && let Ok(conversation) = get_conversation_store().load_conversation(&conversation_id)
+    {
+        let topics = MemoryEngine::extract_active_topics_from_text(&query);
+        // Recent turns already appear verbatim in the local model's prompt.
+        let mut older = conversation
+            .messages
+            .iter()
+            .rev()
+            .skip(8)
+            .filter(|m| m.role == MessageRole::User)
+            .map(|m| m.content.chars().take(360).collect::<String>())
+            .map(|text| {
+                (
+                    MemoryEngine::compute_relevance_score(&text, &topics, &query),
+                    text,
+                )
+            })
+            .filter(|(score, _)| *score >= 0.15)
+            .collect::<Vec<_>>();
+        older.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for (score, text) in older {
+            if results.iter().any(|r| r.summary == text) {
+                continue;
+            }
+            results.push(MemorySearchResult {
+                summary: text,
+                core_facts: Vec::new(),
+                relevance_score: score,
+            });
+            if results.len() >= top_k {
+                break;
+            }
+        }
+    }
+    results.extend(get_conversation_store().character_memories(&conversation_id, &query));
+    results.sort_by(|a, b| b.relevance_score.total_cmp(&a.relevance_score));
+    let mut seen = std::collections::HashSet::new();
+    results.retain(|item| seen.insert(item.summary.clone()));
+    results.truncate(top_k);
+    results
 }
 
 pub fn get_settings() -> AppSettings {
@@ -435,6 +476,82 @@ pub async fn validate_api_key(
         }
         Err(_) => Err(format!("{model} 连接测试超过 45 秒，请检查网络或稍后重试")),
     }
+}
+
+/// Drafting a contact never inserts a synthetic user turn into the transcript.
+pub fn companion_prompt(
+    conversation_id: Option<String>,
+    persona: String,
+    occasion: String,
+    language: String,
+) -> Vec<Message> {
+    let conversation = conversation_id
+        .as_deref()
+        .and_then(|id| get_conversation_store().load_conversation(id).ok());
+    let history = conversation
+        .as_ref()
+        .map_or(&[][..], |c| c.messages.as_slice());
+    let query = history.iter().rev().find(|m| m.role == MessageRole::User);
+    let mut context = persona;
+    if context.is_empty()
+        && let Some(saved) = history.iter().find(|m| m.role == MessageRole::System)
+    {
+        context = saved.content.clone();
+    }
+    context = context.chars().take(1400).collect();
+    context.push_str("\n这是你主动发起的一次简短联系。用角色本来的口吻说一两句可以直接发给对方的话。顺着最近真实发生的一件事，有值得惦记的细节才提。别假设事情的结果。对方累了就给一点余地，高兴时可以一起乐；可以说自己的感受，不必每次都问问题。避开已经问过或聊完的事。用最近对话的语言；初次见面时用 ");
+    context.push_str(&language);
+    if let (Some(id), Some(user)) = (conversation_id, query) {
+        for item in search_memories(id, user.content.chars().take(300).collect(), 2) {
+            context.push_str("\n早先聊天的摘记：");
+            context.extend(item.summary.chars().take(180));
+        }
+    }
+    let message = |role, content| Message {
+        id: String::new(),
+        role,
+        content,
+        thinking_content: None,
+        model: String::new(),
+        timestamp: 0,
+        message_type: MessageType::Say,
+    };
+    let mut prompt = vec![message(MessageRole::System, context)];
+    let recent: Vec<_> = history
+        .iter()
+        .rev()
+        .filter(|m| m.role != MessageRole::System)
+        .take(8)
+        .collect();
+    for turn in recent.into_iter().rev() {
+        prompt.push(message(
+            turn.role.clone(),
+            turn.content.chars().take(320).collect(),
+        ));
+    }
+    prompt.push(message(
+        MessageRole::User,
+        format!("[主动联系的时机] {occasion}\n只输出这条消息。"),
+    ));
+    prompt
+}
+
+pub async fn draft_companion_line(
+    messages: Vec<Message>,
+    provider_id: String,
+) -> Result<String, String> {
+    let settings = get_config_manager().load_settings();
+    let (provider, config) = ProviderRuntime::from_settings(&settings, &provider_id)?;
+    let mut body = ChatEngine::build_request_body(&messages, &config.chat_model, false);
+    body["max_tokens"] = 160.into();
+    let (text, _) = tokio::time::timeout(
+        std::time::Duration::from_secs(6),
+        StreamingHandler::stream_chat(&provider, body, |_| {}),
+    )
+    .await
+    .map_err(|_| "Contact draft timed out".to_owned())?
+    .map_err(|error| error.to_string())?;
+    Ok(text.trim().to_owned())
 }
 
 pub fn get_available_models() -> Vec<ModelInfo> {

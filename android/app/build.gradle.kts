@@ -290,6 +290,7 @@ val genieXRuntimeAar = files(prepareGenieXRuntimeAar.flatMap { it.archiveFile })
     .builtBy(prepareGenieXRuntimeAar)
 
 dependencies {
+    implementation("com.google.mlkit:face-detection:16.1.7")
     implementation(genieXRuntimeAar)
     implementation(files(sherpaQnnAar))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

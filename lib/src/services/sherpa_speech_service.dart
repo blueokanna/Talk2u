@@ -119,6 +119,8 @@ class SherpaSpeechService extends ChangeNotifier {
   };
 
   final AudioRecorder _permissionRecorder = AudioRecorder();
+  Future<bool> requestMicrophonePermission() =>
+      _permissionRecorder.hasPermission();
   final StreamController<String> _recognitionController =
       StreamController<String>.broadcast();
   final StreamController<SenseVoiceRecognition> _recognitionDetailsController =
@@ -128,6 +130,7 @@ class SherpaSpeechService extends ChangeNotifier {
   PcmCapture? _capture;
   StreamSubscription<Uint8List>? _recordingSubscription;
   Timer? _recordingTimeout;
+  Future<void>? _initialization;
   Future<void>? _startOperation;
   Future<String?>? _stopOperation;
   BytesBuilder? _recordedAudio;
@@ -150,7 +153,7 @@ class SherpaSpeechService extends ChangeNotifier {
 
   /// True unless a recognition attempt failed. The QNN link is checked at build
   /// time and at load time; this flag only tracks whether the last attempt worked.
-  bool hardwareAccelerationVerified = true;
+  bool hardwareAccelerationVerified = false;
   int downloadedBytes = 0;
   int totalDownloadBytes = 0;
 
@@ -218,11 +221,17 @@ class SherpaSpeechService extends ChangeNotifier {
     '${_asrPackage.directoryName}',
   );
 
-  Future<void> initialize() async {
+  Future<void> initialize() {
     if (initialized || !supported) {
       initialized = true;
-      return;
+      return Future.value();
     }
+    return _initialization ??= _initialize().whenComplete(
+      () => _initialization = null,
+    );
+  }
+
+  Future<void> _initialize() async {
     try {
       final capabilities = await _runtimeChannel
           .invokeMapMethod<Object?, Object?>('capabilities');
@@ -231,7 +240,6 @@ class SherpaSpeechService extends ChangeNotifier {
       asrReady = await _validateAsr();
       await _deleteRemovedTtsAssets();
       lastError = null;
-      lastErrorCode = null;
       lastErrorCode = null;
     } catch (error) {
       _setLastError(
@@ -274,11 +282,22 @@ class SherpaSpeechService extends ChangeNotifier {
         !RegExp(r'^[0-9a-f]{64}$').hasMatch(tokensDigest)) {
       return false;
     }
-    final actualModelDigest = await sha256.bind(model.openRead()).first;
-    if (actualModelDigest.toString() != modelDigest) return false;
-    final actualTokensDigest = await sha256.bind(tokens.openRead()).first;
-    return actualTokensDigest.toString() == tokensDigest;
+    // Hashing the entire recognizer on the UI isolate competes with avatar
+    // animation and audio callbacks. Only transfer the paths and digests.
+    return _verifyDigests(model.path, tokens.path, modelDigest, tokensDigest);
   }
+
+  static Future<bool> _verifyDigests(
+    String model,
+    String tokens,
+    String modelDigest,
+    String tokensDigest,
+  ) => Isolate.run(() async {
+    final actual = await sha256.bind(File(model).openRead()).first;
+    if (actual.toString() != modelDigest) return false;
+    return (await sha256.bind(File(tokens).openRead()).first).toString() ==
+        tokensDigest;
+  });
 
   Future<void> _deleteRemovedTtsAssets() async {
     final root = await _rootDirectory();
@@ -798,7 +817,7 @@ class SherpaSpeechService extends ChangeNotifier {
       notifyListeners();
       throw StateError(AppStrings.current.micStopFailed('$recorderError'));
     }
-    if (recordedBytes.isEmpty) {
+    if (recordedBytes.isEmpty || !_speechDetected) {
       notifyListeners();
       return null;
     }
@@ -828,6 +847,7 @@ class SherpaSpeechService extends ChangeNotifier {
       // runtime refuses to load unless QNN HTP v81 is ready. What is left to
       // report is what the recognizer actually did with this audio.
       lastWindowCount = (value['windows'] as num?)?.toInt() ?? 0;
+      hardwareAccelerationVerified = lastWindowCount > 0;
       lastAudioSeconds = (value['audioSeconds'] as num?)?.toDouble() ?? 0;
       lastRecognition = recognition;
       _recognitionDetailsController.add(recognition);

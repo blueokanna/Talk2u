@@ -1,7 +1,7 @@
 name: talk2u
 description: "On-device character chat with Live2D, MOSS speech synthesis and Qwen3 on the Qualcomm NPU."
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.1+1
 
 environment:
   sdk: ^3.11.0
@@ -85,19 +85,14 @@ flutter:
     - assets/Talk2U.png
     - assets/fonts/
     - model/Live2d/mao/ReadMe.txt
+    - model/Live2d/deepseek/deepseek_l2d/
+    - model/Live2d/deepseek/deepseek_l2d/deepseek.2048/
     - model/Live2d/mao/runtime/
     - model/Live2d/mao/runtime/expressions/
     - model/Live2d/mao/runtime/motions/
     - model/Live2d/mao/runtime/mao_pro.4096/
 
   fonts:
-    # Latin and symbols. OFL 1.1, see assets/fonts/NOTICE.md.
-    #
-    # One variable file covers wght 100-900. Flutter resolves a requested weight
-    # against the declared entries, so the three weights this UI actually uses
-    # are declared explicitly against the same asset. Without them a medium or
-    # bold Latin run would be synthesised from the 400 face instead of using the
-    # variable axis.
     - family: Google Sans
       fonts:
         - asset: assets/fonts/GoogleSans-Variable.ttf
@@ -106,7 +101,6 @@ flutter:
           weight: 500
         - asset: assets/fonts/GoogleSans-Variable.ttf
           weight: 700
-    # CJK fallback for every weight the UI uses. See assets/fonts/NOTICE.md.
     - family: HarmonyOS Sans SC
       fonts:
         - asset: assets/fonts/HarmonyOS_SansSC_Regular.ttf

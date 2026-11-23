@@ -53,6 +53,10 @@
     "microExpressions": []
   },
   "cues": {
+    "dance": {"motion": {"group": "Dance", "index": 0}, "expression": "soft_smile"},
+    "sing": {"motion": {"group": "", "index": 1}, "expression": "soft_smile"},
+    "comfort": {"motion": {"group": "", "index": 4}, "expression": "soft_smile"},
+    "playful": {"motion": {"group": "", "index": 3}, "expression": "exp_04"},
     "neutral": {
       "motion": {
         "group": "Idle",
@@ -113,7 +117,7 @@
     "dramatic": {
       "motion": {
         "group": "",
-        "index": 1
+        "index": 5
       },
       "expression": "exp_04"
     },
@@ -129,7 +133,7 @@
         "group": "",
         "index": 0
       },
-      "expression": "exp_02"
+      "expression": "soft_smile"
     },
     "excited": {
       "motion": {
@@ -202,12 +206,14 @@
       "expression": "exp_04"
     },
     "thinkingSoft": {
+      "expression": "attentive",
       "motion": {
         "group": "",
         "index": 1
       }
     },
     "listening": {
+      "expression": "attentive",
       "motion": {
         "group": "",
         "index": 0

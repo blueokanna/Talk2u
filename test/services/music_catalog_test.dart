@@ -1,0 +1,259 @@
+import 'dart:async';
+
+import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:talk2u/src/lexicon/companion_lexicon.dart';
+import 'package:talk2u/src/services/catalog_preview.dart';
+import 'package:talk2u/src/services/music_catalog.dart';
+import 'package:talk2u/src/services/recording_library.dart';
+import 'package:talk2u/src/services/song_selection.dart';
+import 'package:talk2u/src/services/songbook.dart';
+
+Map<String, Object> row(int id, String artist, String name) => {
+  'trackId': id,
+  'kind': 'song',
+  'artistName': artist,
+  'trackName': name,
+  'previewUrl': 'https://audio-ssl.itunes.apple.com/test/$id.m4a',
+  'trackViewUrl': 'https://music.apple.com/us/song/$id',
+};
+
+class _PreviewPlayer extends Fake implements AudioPlayer {
+  final prepared = Completer<void>();
+  final events = StreamController<void>.broadcast();
+  int starts = 0, disposed = 0;
+  @override
+  Source? source;
+  @override
+  Stream<void> get onPlayerComplete => events.stream;
+  @override
+  Future<void> setSource(Source source) {
+    this.source = source;
+    return prepared.future;
+  }
+
+  @override
+  Future<void> resume() async {
+    starts++;
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposed++;
+    await events.close();
+  }
+}
+
+void main() {
+  test(
+    'artist requests use GD mirrors and refresh the signed URL for replay',
+    () async {
+      final hosts = <String>[];
+      final catalog = MusicCatalog(
+        fetch: (uri) async {
+          hosts.add(uri.host);
+          if (uri.host.endsWith('.xyz')) throw TimeoutException('mirror');
+          if (uri.queryParameters['types'] == 'url') {
+            return {'url': 'https://m1.music.126.net/test.mp3'};
+          }
+          expect(uri.queryParameters['name'], 'The Weeknd');
+          return [
+            {
+              'source': 'netease',
+              'id': '1424460203',
+              'artist': ['The Weeknd'],
+              'name': 'After Hours',
+            },
+          ];
+        },
+      );
+      final request = performanceRequest('我想要一首The Weekend的歌曲')!;
+      final track = (await catalog.search(request.title!)).single;
+      expect(track.name, 'After Hours');
+      expect((await catalog.playbackUrl(track)).host, 'm1.music.126.net');
+      expect(hosts, [
+        'music-api.gdstudio.xyz',
+        'music.gdstudio.org',
+        'music-api.gdstudio.xyz',
+        'music.gdstudio.org',
+      ]);
+    },
+  );
+  test(
+    'a repeated title keeps its version and replay needs a previous song',
+    () async {
+      final library = RecordingLibrary(supported: true);
+      final catalog = MusicCatalog(
+        fetch: (_) async => {
+          'results': [
+            row(1, 'Olly Murs', 'That Girl'),
+            row(2, 'Stevie Wonder', 'That Girl'),
+          ],
+        },
+      );
+      Future<SongSelection?> choose(String text, [SongSelection? last]) =>
+          selectSong(
+            performanceRequest(text)!,
+            library: library,
+            book: Songbook(),
+            catalog: catalog,
+            previous: last,
+          );
+      expect(await choose('重播'), isNull);
+      final original = await choose('播放 That Girl');
+      final again = await choose('点播 That Girl', original);
+      expect((again!.song as CatalogTrack).id, 1);
+      expect((await choose('再放一遍', again))!.song, same(again.song));
+    },
+  );
+  test(
+    'search rejects near titles and unrelated artists, then resolves the requested spelling',
+    () async {
+      final terms = <String>[];
+      final catalog = MusicCatalog(
+        fetch: (uri) async {
+          if (uri.host != 'itunes.apple.com') return [];
+          final query = uri.queryParameters['term']!;
+          terms.add(query);
+          return {
+            'results': query == 'That Girl Olly Murs'
+                ? [
+                    row(1, 'Stevie Wonder', 'That Girl'),
+                    row(2, 'Olly Murs', 'That Girl (Sped Up)'),
+                    row(3, 'Olly Murs', 'That Girl'),
+                    row(3, 'Olly Murs', 'That Girl'),
+                  ]
+                : [row(4, 'Fifth Harmony', "That's My Girl")],
+          };
+        },
+      );
+      final query = performanceRequest("Play That's Girl by Olly Murs")!.title!;
+      expect((await catalog.search(query)).single.id, 3);
+      expect(terms, ["That's Girl Olly Murs", 'That Girl Olly Murs']);
+    },
+  );
+
+  test(
+    'artist request, next, and repeat share the selected queue in chat and calls',
+    () async {
+      var searches = 0;
+      final catalog = MusicCatalog(
+        fetch: (uri) async {
+          if (uri.host != 'itunes.apple.com') return [];
+          expect(uri.queryParameters['term'], 'The Weeknd');
+          searches++;
+          return {
+            'results': [
+              row(1, 'The Weeknd', 'Starboy'),
+              row(2, 'Another artist', 'The Weeknd'),
+              row(3, 'The Weeknd', 'Blinding Lights'),
+            ],
+          };
+        },
+      );
+      final library = RecordingLibrary(supported: true);
+      final book = Songbook();
+      Future<SongSelection?> request(String text, [SongSelection? previous]) =>
+          selectSong(
+            performanceRequest(text)!,
+            book: book,
+            library: library,
+            catalog: catalog,
+            previous: previous,
+          );
+      final first = await request('播放 The weekend 的歌曲');
+      final next = await request('换一首', first);
+      expect(
+        {(first!.song as CatalogTrack).id, (next!.song as CatalogTrack).id},
+        {1, 3},
+      );
+      expect((await request('play it again', next))!.song, same(next.song));
+      expect(searches, 1);
+      expect(
+        recordingQuery(
+          performanceRequest('Play a song by Hozier')!.title!,
+        ).artist,
+        'Hozier',
+      );
+    },
+  );
+
+  test(
+    'imported tracks take precedence, including possessive titles and artist rotation after removal',
+    () async {
+      const a = RecordedTrack('a', '你的答案', '阿冗'),
+          b = RecordedTrack('b', '第二首', '阿冗'),
+          c = RecordedTrack('c', '第二首', '其他歌手');
+      final library = RecordingLibrary(supported: true)..tracks = [a, c, b];
+      final catalog = MusicCatalog(
+        fetch: (_) async =>
+            throw StateError('Offline selection accessed the network'),
+      );
+      Future<SongSelection?> request(
+        CompanionPerformance p, [
+        SongSelection? last,
+      ]) => selectSong(
+        p,
+        book: Songbook(),
+        library: library,
+        catalog: catalog,
+        previous: last,
+      );
+      expect((await request(CompanionPerformance.named('你的答案')))!.song, a);
+      final artist = await request(CompanionPerformance.named('阿冗的歌'));
+      final next = await request(CompanionPerformance.song, artist);
+      expect({artist!.song, next!.song}, {a, b});
+      library.tracks = [c, next.song as RecordedTrack];
+      expect(
+        (await request(CompanionPerformance.song, next))!.song,
+        same(next.song),
+      );
+      expect(await request(CompanionPerformance.replay, artist), isNull);
+    },
+  );
+
+  test(
+    'stopping while preview buffers never starts audio after the next turn',
+    () async {
+      final player = _PreviewPlayer();
+      final preview = CatalogPreview(player: player);
+      final playing = preview.play(
+        Uri.https('audio-ssl.itunes.apple.com', '/sample.m4a'),
+        () => fail('Late audio started'),
+      );
+      await preview.close();
+      await playing;
+      player.prepared.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(player.starts, 0);
+      expect(player.disposed, 1);
+    },
+  );
+
+  test(
+    'preview completion and playback error release their respective players',
+    () async {
+      for (final failPlayback in [false, true]) {
+        final player = _PreviewPlayer()..prepared.complete();
+        final started = Completer<void>();
+        final playing = CatalogPreview(player: player).play(
+          Uri.https('audio-ssl.itunes.apple.com', '/sample.m4a'),
+          started.complete,
+        );
+        final done = expectLater(
+          playing,
+          failPlayback ? throwsStateError : completes,
+        );
+        await started.future;
+        expect(player.source, isA<UrlSource>());
+        if (failPlayback) {
+          player.events.addError(StateError('Network lost'));
+        } else {
+          player.events.add(null);
+        }
+        await done;
+        expect(player.disposed, 1);
+      }
+    },
+  );
+}

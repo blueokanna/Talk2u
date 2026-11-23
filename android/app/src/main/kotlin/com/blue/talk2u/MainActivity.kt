@@ -1,7 +1,6 @@
 package com.blue.talk2u
 
 import android.app.ActivityManager
-import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -33,6 +32,9 @@ class MainActivity : FlutterActivity() {
     }
 
     private val live2dModelsChannelName = "talk2u/live2d_models"
+    private val contacts by lazy { CompanionContacts(this) }
+    private var contactChannel: MethodChannel? = null
+    private var permissionReply: MethodChannel.Result? = null
     private val llmRuntimeChannelName = "talk2u/llm_runtime"
     private val mossTtsChannelName = "talk2u/moss_tts"
     private val acceleratorTelemetryChannelName = "talk2u/accelerator_telemetry"
@@ -75,9 +77,57 @@ class MainActivity : FlutterActivity() {
     private val acceleratorTelemetrySampler = AcceleratorTelemetry.Sampler()
     private val fullDuplexAudio by lazy { FullDuplexAudioCapture(applicationContext) }
     private var cameraObservation: CameraObservation? = null
+    private var recordings: RecordingLibrary? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "talk2u/background_audio").setMethodCallHandler { call, result ->
+            val service = Intent(this, CompanionAudioService::class.java)
+            try {
+                when (call.method) {
+                    "start" -> startForegroundService(service.putExtra("microphone", call.argument<Boolean>("microphone") == true)
+                        .putExtra("label", call.argument<String>("label")))
+                    "stop" -> stopService(service)
+                    else -> { result.notImplemented(); return@setMethodCallHandler }
+                }
+                result.success(null)
+            } catch (e: RuntimeException) { result.error("background_audio", e.message, null) }
+        }
+        contactChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "talk2u/contacts").apply {
+            CompanionContacts.executor.execute {
+                contacts.restore()
+                contacts.scheduleRecovery()
+            }
+            CompanionContacts.onDelivery = { id -> runOnUiThread { invokeMethod("delivered", id) } }
+            setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "launch" -> result.success(contacts.launch(intent))
+                    "permission" -> {
+                        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            if (permissionReply != null) result.success(false) else {
+                                permissionReply = result
+                                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4291)
+                            }
+                        } else result.success(getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled())
+                    }
+                    else -> CompanionContacts.executor.execute {
+                        runCatching {
+                            val id = call.argument<String>("id").orEmpty()
+                            val result = when (call.method) {
+                                "settings" -> contacts.settings(id)
+                                "forgetCharacter" -> { contacts.forgetCharacter(id); null }
+                                "configure" -> { contacts.configure(call); null }
+                                "observe" -> { contacts.observe(id, call.argument<String>("conversation")!!, call.argument<String>("topic")!!, call.argument<Boolean>("resolved") == true); null }
+                                "forget" -> { contacts.forget(call.argument<String>("conversation")!!); null }
+                                else -> error("Unknown companion contact operation")
+                            }
+                            if (call.method != "settings") contacts.scheduleRecovery()
+                            result
+                        }.fold(onSuccess = { runOnUiThread { result.success(it) } }, onFailure = { runOnUiThread { result.error("contacts", it.message, null) } })
+                    }
+                }
+            }
+        }
         // Platform to Dart only: `onTrimMemory` sends `trim` with the trim level.
         memoryChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -85,6 +135,8 @@ class MainActivity : FlutterActivity() {
         )
         cameraObservation?.close()
         cameraObservation = CameraObservation(this, flutterEngine.dartExecutor.binaryMessenger)
+        recordings?.close()
+        recordings = RecordingLibrary(this, flutterEngine.dartExecutor.binaryMessenger)
         val qnnStatus = QnnRuntime.prepare(applicationContext)
         Log.i("Talk2U/QNN", "runtime=${qnnStatus.asMap()}")
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
@@ -147,6 +199,8 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "installBundledMao" -> runLive2dImport(result, ::installBundledMao)
+                    "wallpaper" -> runCatching { CompanionWallpaper.preview(this, call.argument<String>("path").orEmpty()) }.fold(
+                        onSuccess = { result.success(null) }, onFailure = { result.error("wallpaper", it.message, null) })
                     else -> result.notImplemented()
                 }
             }
@@ -664,7 +718,8 @@ class MainActivity : FlutterActivity() {
                 .sortedBy { it.relativeTo(importDir).path }
                 .toList()
             require(modelFiles.isNotEmpty()) { "The ZIP contains no .model3.json" }
-            modelFiles.forEach { validateLive2dModel(it, importDir) }
+            val modelDirectories = modelFiles.mapTo(mutableSetOf()) { it.parentFile!! }
+            modelFiles.forEach { validateLive2dModel(it, importDir, modelDirectories) }
             return modelFiles.map { it.canonicalPath }
         } catch (error: Exception) {
             importDir.deleteRecursively()
@@ -775,7 +830,7 @@ class MainActivity : FlutterActivity() {
         require(entryCount > 0) { "The ZIP is empty or malformed" }
     }
 
-    private fun validateLive2dModel(modelFile: File, importRoot: File) {
+    private fun validateLive2dModel(modelFile: File, importRoot: File, modelDirectories: Set<File> = emptySet()) {
         val json = JSONObject(modelFile.readText(Charsets.UTF_8))
         require(json.optInt("Version", -1) == 3) {
             "Only Cubism .model3.json Version 3 is supported"
@@ -783,7 +838,11 @@ class MainActivity : FlutterActivity() {
         val references = json.optJSONObject("FileReferences")
             ?: throw IllegalArgumentException("model3.json is missing FileReferences")
         val modelDirectory = modelFile.parentFile ?: importRoot
-        includeUnreferencedVtuberAssets(references, modelDirectory, importRoot)
+        val searchRoot = if (modelDirectories.size > 1) modelDirectory else importRoot
+        val extraFiles = searchRoot.walkTopDown()
+            .onEnter { it == modelDirectory || it !in modelDirectories }
+            .filter { it.isFile && (it.name.endsWith(".exp3.json", true) || it.name.endsWith(".motion3.json", true)) }
+        includeUnreferencedVtuberAssets(references, modelDirectory, extraFiles)
         fun normalizeReference(relativePath: String): String {
             val file = resolveModelReference(modelDirectory, importRoot, relativePath)
             return relativeModelPath(modelDirectory, file)
@@ -854,7 +913,7 @@ class MainActivity : FlutterActivity() {
     private fun includeUnreferencedVtuberAssets(
         references: JSONObject,
         modelDirectory: File,
-        importRoot: File,
+        files: Sequence<File>,
     ) {
         val expressionReferences = references.optJSONArray("Expressions") ?: JSONArray().also {
             references.put("Expressions", it)
@@ -882,7 +941,9 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        val files = importRoot.walkTopDown().filter(File::isFile).toList()
+        val existingNames = (0 until expressionReferences.length()).mapNotNull { index ->
+            expressionReferences.optJSONObject(index)?.optString("Name")
+        }.toMutableSet()
         for (file in files) {
             val relative = relativeModelPath(modelDirectory, file)
             val normalized = relative.lowercase(Locale.ROOT)
@@ -891,10 +952,7 @@ class MainActivity : FlutterActivity() {
                     val baseName = file.name.removeSuffix(".exp3.json")
                     var name = baseName
                     var suffix = 2
-                    val existingNames = (0 until expressionReferences.length()).mapNotNull { index ->
-                        expressionReferences.optJSONObject(index)?.optString("Name")
-                    }.toMutableSet()
-                    while (name in existingNames) {
+                    while (!existingNames.add(name)) {
                         name = "$baseName $suffix"
                         suffix++
                     }
@@ -966,7 +1024,7 @@ class MainActivity : FlutterActivity() {
             "${mocFile.name} is not a valid moc3 file"
         }
         val mocVersion = header[4].toInt() and 0xff
-        require(mocVersion in 1..5) {
+        require(mocVersion in 1..Live2dNativeBridge.nativeLatestMocVersion()) {
             "${mocFile.name} uses moc3 version $mocVersion, which this Cubism 5 Core does not support yet"
         }
     }
@@ -1228,6 +1286,7 @@ class MainActivity : FlutterActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
+            RecordingLibrary.REQUEST -> recordings?.picked(resultCode, data)
             mossImportRequest -> handleMossTreeResult(resultCode, data)
             mossZipImportRequest -> handleMossZipResult(resultCode, data)
             sherpaZipImportRequest -> handleSherpaZipResult(resultCode, data)
@@ -1576,12 +1635,24 @@ class MainActivity : FlutterActivity() {
         super.onPause()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.data?.scheme == "talk2u-contact") contactChannel?.invokeMethod("opened", null)
+    }
+
+    override fun onStop() {
+        cameraObservation?.onStop()
+        super.onStop()
+    }
+
     override fun onRequestPermissionsResult(
         requestCode: Int,
         permissions: Array<out String>,
         grantResults: IntArray,
     ) {
         if (cameraObservation?.onRequestPermissionsResult(requestCode, permissions, grantResults) == true) return
+        if (requestCode == 4291) { permissionReply?.success(grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED); permissionReply = null; return }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
@@ -1593,7 +1664,9 @@ class MainActivity : FlutterActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
+        // UI_HIDDEN (20) is numerically above RUNNING_CRITICAL (15), but
+        // merely switching apps must not cancel speech or unload model sessions.
+        if (!MemoryTrimPolicy.shouldTrimCaches(level)) return
         // Per-utterance work is the first thing to drop: a cancelled synthesis
         // costs nothing, while the installed package stays untouched.
         mossCancellation.set(true)
@@ -1603,7 +1676,7 @@ class MainActivity : FlutterActivity() {
         // it is safe at any point: the artifact stays on disk and the next turn
         // reloads it.
         llmExecutor.execute { llmRuntime.trim(level) }
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+        if (MemoryTrimPolicy.shouldReleaseModels(level)) {
             // Under critical pressure the QNN/ORT sessions are released as well;
             // the next utterance re-creates them from the on-disk context cache.
             mossExecutor.execute(::closeMossEngine)
@@ -1611,7 +1684,11 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        CompanionContacts.onDelivery = null
+        stopService(Intent(this, CompanionAudioService::class.java))
         activityDestroyed = true
+        recordings?.close()
+        recordings = null
         cameraObservation?.close()
         cameraObservation = null
         runCatching { fullDuplexAudio.close() }

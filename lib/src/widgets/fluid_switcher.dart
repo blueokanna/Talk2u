@@ -50,8 +50,26 @@ class _FluidSwitcherState extends State<FluidSwitcher>
   int _generation = 0;
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!AppMotionPolicy.of(context).animate) {
+      // Finish immediately, including a transition already in progress. Merely
+      // hiding its layers would allow it to reappear when motion is restored.
+      _generation++;
+      _previous = null;
+      _controller.value = 1;
+    }
+  }
+
+  @override
   void didUpdateWidget(FluidSwitcher oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.child.key == null || oldWidget.child.key == null) {
+      _generation++;
+      _previous = null;
+      _controller.value = 1;
+      return;
+    }
     if (!_isReplacement(oldWidget.child, widget.child)) return;
     if (!AppMotionPolicy.of(context).animate) {
       _previous = null;
@@ -72,10 +90,7 @@ class _FluidSwitcherState extends State<FluidSwitcher>
 
   static bool _isReplacement(Widget previous, Widget next) {
     if (identical(previous, next)) return false;
-    final a = previous.key;
-    final b = next.key;
-    if (a != null || b != null) return a != b;
-    return previous.runtimeType != next.runtimeType;
+    return !Widget.canUpdate(previous, next);
   }
 
   @override
@@ -97,33 +112,36 @@ class _FluidSwitcherState extends State<FluidSwitcher>
         final leaving = AppMotion.emphasizedAccelerate.transform(progress);
         final horizontal = widget.axis == Axis.horizontal;
         final travel = horizontal ? 0.06 : 0.04;
-        final offset = MediaQuery.sizeOf(context);
         return Stack(
           alignment: widget.alignment,
           clipBehavior: Clip.hardEdge,
           fit: StackFit.passthrough,
           children: [
-            IgnorePointer(
-              child: Opacity(
-                opacity: (1 - leaving).clamp(0.0, 1.0),
-                child: Transform.translate(
-                  offset: Offset(
-                    horizontal ? offset.width * travel * leaving : 0,
-                    horizontal ? 0 : offset.height * travel * leaving,
-                  ),
-                  child: Transform.scale(
-                    scale: 1 - 0.01 * leaving,
-                    child: _previous,
+            ExcludeFocus(
+              child: ExcludeSemantics(
+                child: IgnorePointer(
+                  child: Opacity(
+                    opacity: (1 - leaving).clamp(0.0, 1.0),
+                    child: FractionalTranslation(
+                      translation: Offset(
+                        horizontal ? travel * leaving : 0,
+                        horizontal ? 0 : travel * leaving,
+                      ),
+                      child: Transform.scale(
+                        scale: 1 - 0.01 * leaving,
+                        child: _previous,
+                      ),
+                    ),
                   ),
                 ),
               ),
             ),
             Opacity(
               opacity: entering,
-              child: Transform.translate(
-                offset: Offset(
-                  horizontal ? -offset.width * travel * (1 - entering) : 0,
-                  horizontal ? 0 : -offset.height * travel * (1 - entering),
+              child: FractionalTranslation(
+                translation: Offset(
+                  horizontal ? -travel * (1 - entering) : 0,
+                  horizontal ? 0 : -travel * (1 - entering),
                 ),
                 child: Transform.scale(
                   scale: 0.98 + 0.02 * entering,

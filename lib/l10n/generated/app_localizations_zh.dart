@@ -9,7 +9,245 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get connectDesktopRuntime => '查找这台电脑上的模型';
+
+  @override
+  String get voiceInterruptions => '允许语音打断';
+
+  @override
+  String get voiceInterruptionsHint => '适合戴耳机或安静环境。默认点一下角色即可打断，下次通话生效。';
+
+  @override
+  String get liveWallpaper => '设为动态壁纸';
+
+  @override
+  String get avatarStage => '进入角色舞台';
+
+  @override
+  String get handTouchOne => '击掌！等等，这次我们踩着拍子来。';
+
+  @override
+  String get handTouchTwo => '手给你。下一小节，你来带拍？';
+
+  @override
+  String get legTouchOne => '被你发现我在偷偷数步子。刚才是三，还是四？';
+
+  @override
+  String get legTouchTwo => '左、并、右……这一遍换你领舞好不好？';
+
+  @override
+  String get footTouchOne => '嗒、嗒。光听脚尖的节奏，你猜得出是哪首歌吗？';
+
+  @override
+  String get footTouchTwo => '这双鞋今天还想多跳一支舞呢。';
+
+  @override
+  String get contactSettings => '角色什么时候联系我';
+
+  @override
+  String get morningContact => '早安。今天有没有哪件事，让你起床就有点期待？';
+
+  @override
+  String get eveningContact => '晚安。睡前要不要挑一件今天舍不得忘的小事，讲给我听？';
+
+  @override
+  String get meetingContact => '你刚才说要去开会，会开完了吗？';
+
+  @override
+  String get breakContact => '刚才休息得怎么样？想聊的时候，我在。';
+
+  @override
+  String get contactEnabled => '允许这个角色主动联系';
+
+  @override
+  String get contactTiming => '日常问候';
+
+  @override
+  String get contactMorning => '早安';
+
+  @override
+  String get contactNight => '晚安';
+
+  @override
+  String get contactBoth => '早晚各一次';
+
+  @override
+  String get contactQuiet => '夜间免打扰 · 22:00–08:00';
+
+  @override
+  String get contactCalls => '允许邀请我通话';
+
+  @override
+  String get contactPermission => '请在 Android 系统设置中允许 Talk2U 发送通知，以便接收角色邀请。';
+
+  @override
   String get appTitle => 'Talk2U';
+
+  @override
+  String get companionArrival => '嗨，看到你啦。';
+
+  @override
+  String get companionRest => '刚才听你说累，我就想陪你坐一会儿。咱们可以安静一会儿。';
+
+  @override
+  String get companionCelebrate => '想到你说终于做到了，我也跟着乐了一下。谢谢你把这个好消息分给我。';
+
+  @override
+  String get companionAskMusic => '我有个小毛病，喜欢的歌总忍不住哼第二遍。你最近单曲循环的是哪首呀？';
+
+  @override
+  String get companionAskQuiet => '你来啦。今天有没有一件小事，想慢慢讲给我听？';
+
+  @override
+  String get companionAskDay => '要是让你给今天起个名字，你会叫它什么呀？';
+
+  @override
+  String get companionAskSmile => '看得我也有点想笑了。有什么好玩的，分我一点呀？';
+
+  @override
+  String companionAskSong(String song) {
+    return '刚才那首《$song》，你最喜欢哪一段呀？';
+  }
+
+  @override
+  String get companionSmile => '看到你笑，我也想笑了。';
+
+  @override
+  String get companionCloser => '咦，凑过来啦？';
+
+  @override
+  String get companionDim => '镜头里的光有点暗了。';
+
+  @override
+  String companionSongTitle(String title) {
+    return '♪ $title';
+  }
+
+  @override
+  String get companionSongbook => '歌单';
+
+  @override
+  String get companionChatOptions => '聊天选项';
+
+  @override
+  String companionSongMissing(String title) {
+    return '歌单里还没有《$title》。可以导入这首歌的录音，也可以去音乐应用找。';
+  }
+
+  @override
+  String get recordingImport => '导入歌曲录音';
+
+  @override
+  String get recordingImportFailed =>
+      '歌曲导入失败。请选择可播放、时长不超过 20 分钟且大小不超过 128 MiB 的音频。';
+
+  @override
+  String get recordingSearch => '歌名或歌手';
+
+  @override
+  String get recordingFindSong => '按歌名或歌手点播';
+
+  @override
+  String get recordingFinding => '正在找歌…';
+
+  @override
+  String get recordingNetworkError => '暂时连不上音乐目录，仍可播放已导入的录音。';
+
+  @override
+  String recordingPreview(String track) {
+    return '$track · iTunes Store 试听';
+  }
+
+  @override
+  String get recordingOpenTrack => '在 Apple Music 收听 ↗';
+
+  @override
+  String get recordingPreviewFailed => '找到歌了，但这次音频没能播起来。';
+
+  @override
+  String get recordingOpenMusic => '去音乐应用找';
+
+  @override
+  String get recordingSearchFailed => '无法打开音乐应用或浏览器。';
+
+  @override
+  String get recordingMelodies => '简谱哼唱';
+
+  @override
+  String get recordingChoose => '打开“聊天选项 → 歌单”可以导入歌曲录音，也可以按歌名或歌手搜索。';
+
+  @override
+  String recordingChoices(String tracks) {
+    return '你的歌单里有 $tracks。';
+  }
+
+  @override
+  String companionSongChoices(String titles) {
+    return '我会哼《$titles》等曲子。完整曲目在“聊天选项 → 歌单”里。';
+  }
+
+  @override
+  String get companionSongAdd => '添加旋律';
+
+  @override
+  String get companionSongSave => '保存旋律';
+
+  @override
+  String companionSongRemove(String title) {
+    return '删除《$title》？';
+  }
+
+  @override
+  String get companionSongName => '歌名';
+
+  @override
+  String get companionSongNotes => '简谱';
+
+  @override
+  String get companionSongHelp =>
+      '用空格分隔音符，1–7 表示音高，0 休止，- 延长一拍。音符后加 / 表示半拍，. 表示附点，\' 或 , 表示高或低八度。例如 1 2 3 1 | 1 2 3 1。最长 90 秒。';
+
+  @override
+  String get companionSongInvalid => '请检查歌名和简谱。歌名要与已有曲目不同，旋律最长 90 秒。';
+
+  @override
+  String get companionSongFull => '最多可以保存 64 首自定义旋律。';
+
+  @override
+  String get companionSongStorageError => '无法读写本机歌单。';
+
+  @override
+  String get companionDanceUnavailable => '请启用动画，并选择已加载舞蹈动作的角色。';
+
+  @override
+  String get touchListening => '嗯，我在听。';
+
+  @override
+  String get touchHair => '头发都被你揉乱啦。';
+
+  @override
+  String get touchHere => '在这儿呢。';
+
+  @override
+  String get touchHello => '嗯？找我呀？';
+
+  @override
+  String get touchGentle => '等等……那里不可以。';
+
+  @override
+  String get touchGentleRepeat => '说好了，手要规矩一点。';
+
+  @override
+  String get touchBlunt => '变、变态！别碰那里。';
+
+  @override
+  String get touchBluntRepeat => '真是的，手收回去啦。';
+
+  @override
+  String get touchStepBackGentle => '请退开一点，好吗？';
+
+  @override
+  String get touchStepBackBlunt => '变态！你离我远一点！';
 
   @override
   String get cameraObservationStart => '开启视线跟随';
@@ -19,7 +257,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get cameraObservationDescription =>
-      '使用前置摄像头在本机检测人脸位置，让角色看向你。图像不保存、不上传。人脸检测可能被照片触发，不能验证真人或活体。离开页面或切到后台会关闭摄像头。';
+      '角色会看向镜头里的人脸，也能对微笑、靠近和画面变暗作出回应。分析在本机运行，低内存设备使用硬件提供的人脸位置和大小。图像仅在内存中短暂处理，照片也可能触发检测。离开页面或切到后台会关闭摄像头。';
 
   @override
   String get cameraObservationEnable => '开启摄像头';
@@ -37,7 +275,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get cameraObservationDenied => '未获得摄像头权限，请在系统设置中允许后重试。';
 
   @override
-  String get cameraObservationUnsupported => '此设备未提供可用的前置摄像头硬件人脸检测。';
+  String get cameraObservationUnsupported => '这台设备暂时无法使用前置摄像头观察。';
 
   @override
   String get cameraObservationFailed => '摄像头暂不可用，请关闭其它占用摄像头的应用后重试。';
@@ -353,7 +591,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get importQwenBundle => '导入 QAIRT 部署包（NPU）';
 
   @override
-  String get importQwenGguf => '导入 GGUF（NPU）';
+  String get importQwenGguf => '导入 GGUF 模型';
 
   @override
   String get qwenAccelNpu => 'Qualcomm QNN HTP/NPU（已校验）';
@@ -383,7 +621,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String qwenGgufQuantizationUnsupported(String quantization) {
-    return '$quantization 的部分张量只能在 CPU 上执行。请改用 Q4_0 或 Q8_0 的 GGUF；当前文件未被替换。';
+    return '此导入器支持 Q4_0 和 Q8_0。请选择其中一种量化格式的 GGUF。当前格式为 $quantization。';
   }
 
   @override
@@ -434,7 +672,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get qwenInstallHint =>
-      '导入 QAIRT 部署包或 GGUF。GGUF 优先走骁龙 NPU；NPU 会话无法建立时回退 CPU 并明确标注';
+      '导入 QAIRT 部署包或 GGUF。GGUF 自动依次尝试 Hexagon NPU、OpenCL GPU 和 CPU。';
 
   @override
   String qwenModelReady(String license, String size) {
@@ -443,7 +681,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String qwenModelPackage(String license) {
-    return '$license · 去审查 Qwen3-4B · QAIRT（NPU）或 GGUF（NPU/GPU）';
+    return '$license · 去审查 Qwen3-4B · QAIRT（NPU）或 GGUF（NPU/GPU/CPU）';
   }
 
   @override

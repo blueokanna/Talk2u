@@ -155,6 +155,27 @@ Future<String> validateApiKey({
   maxOutputTokens: maxOutputTokens,
 );
 
+/// Drafting a contact never inserts a synthetic user turn into the transcript.
+Future<List<Message>> companionPrompt({
+  String? conversationId,
+  required String persona,
+  required String occasion,
+  required String language,
+}) => RustLib.instance.api.crateApiChatApiCompanionPrompt(
+  conversationId: conversationId,
+  persona: persona,
+  occasion: occasion,
+  language: language,
+);
+
+Future<String> draftCompanionLine({
+  required List<Message> messages,
+  required String providerId,
+}) => RustLib.instance.api.crateApiChatApiDraftCompanionLine(
+  messages: messages,
+  providerId: providerId,
+);
+
 Future<List<ModelInfo>> getAvailableModels() =>
     RustLib.instance.api.crateApiChatApiGetAvailableModels();
 

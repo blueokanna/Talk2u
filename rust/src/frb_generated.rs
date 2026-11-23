@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -354311235;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 598569301;
 
 // Section: executor
 
@@ -266,6 +266,47 @@ fn wire__crate__api__chat_api__cancel_generation_impl(
         },
     )
 }
+fn wire__crate__api__chat_api__companion_prompt_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "companion_prompt",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_conversation_id = <Option<String>>::sse_decode(&mut deserializer);
+            let api_persona = <String>::sse_decode(&mut deserializer);
+            let api_occasion = <String>::sse_decode(&mut deserializer);
+            let api_language = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::api::chat_api::companion_prompt(
+                        api_conversation_id,
+                        api_persona,
+                        api_occasion,
+                        api_language,
+                    ))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__chat_api__create_conversation_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -463,6 +504,48 @@ fn wire__crate__api__data_models__dialogue_style_default_impl(
                     let output_ok = Ok::<_, ()>(crate::api::data_models::DialogueStyle::default())?;
                     std::result::Result::Ok(output_ok)
                 })())
+            }
+        },
+    )
+}
+fn wire__crate__api__chat_api__draft_companion_line_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "draft_companion_line",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_messages =
+                <Vec<crate::api::data_models::Message>>::sse_decode(&mut deserializer);
+            let api_provider_id = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, String>(
+                    (move || async move {
+                        let output_ok = crate::api::chat_api::draft_companion_line(
+                            api_messages,
+                            api_provider_id,
+                        )
+                        .await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
             }
         },
     )
@@ -1811,87 +1894,91 @@ fn pde_ffi_dispatcher_primary_impl(
             data_len,
         ),
         6 => wire__crate__api__chat_api__cancel_generation_impl(port, ptr, rust_vec_len, data_len),
-        7 => {
+        7 => wire__crate__api__chat_api__companion_prompt_impl(port, ptr, rust_vec_len, data_len),
+        8 => {
             wire__crate__api__chat_api__create_conversation_impl(port, ptr, rust_vec_len, data_len)
         }
-        8 => wire__crate__api__data_models__default_provider_configs_impl(
+        9 => wire__crate__api__data_models__default_provider_configs_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        9 => {
+        10 => {
             wire__crate__api__chat_api__delete_conversation_impl(port, ptr, rust_vec_len, data_len)
         }
-        10 => wire__crate__api__chat_api__delete_message_impl(port, ptr, rust_vec_len, data_len),
-        11 => {
+        11 => wire__crate__api__chat_api__delete_message_impl(port, ptr, rust_vec_len, data_len),
+        12 => {
             wire__crate__api__chat_api__detect_message_type_impl(port, ptr, rust_vec_len, data_len)
         }
-        12 => wire__crate__api__data_models__dialogue_style_default_impl(
+        13 => wire__crate__api__data_models__dialogue_style_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        13 => wire__crate__api__chat_api__edit_message_impl(port, ptr, rust_vec_len, data_len),
         14 => {
+            wire__crate__api__chat_api__draft_companion_line_impl(port, ptr, rust_vec_len, data_len)
+        }
+        15 => wire__crate__api__chat_api__edit_message_impl(port, ptr, rust_vec_len, data_len),
+        16 => {
             wire__crate__api__chat_api__get_available_models_impl(port, ptr, rust_vec_len, data_len)
         }
-        15 => wire__crate__api__chat_api__get_conversation_impl(port, ptr, rust_vec_len, data_len),
-        16 => wire__crate__api__chat_api__get_conversation_list_impl(
+        17 => wire__crate__api__chat_api__get_conversation_impl(port, ptr, rust_vec_len, data_len),
+        18 => wire__crate__api__chat_api__get_conversation_list_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        17 => wire__crate__api__chat_api__get_settings_impl(port, ptr, rust_vec_len, data_len),
-        18 => wire__crate__api__chat_api__get_turn_count_impl(port, ptr, rust_vec_len, data_len),
-        19 => wire__crate__api__chat_api__init_app_impl(port, ptr, rust_vec_len, data_len),
-        20 => wire__crate__api__data_models__message_type_default_impl(
+        19 => wire__crate__api__chat_api__get_settings_impl(port, ptr, rust_vec_len, data_len),
+        20 => wire__crate__api__chat_api__get_turn_count_impl(port, ptr, rust_vec_len, data_len),
+        21 => wire__crate__api__chat_api__init_app_impl(port, ptr, rust_vec_len, data_len),
+        22 => wire__crate__api__data_models__message_type_default_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        21 => wire__crate__api__data_models__provider_config_is_configured_impl(
+        23 => wire__crate__api__data_models__provider_config_is_configured_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        22 => wire__crate__api__data_models__provider_config_requires_api_key_impl(
+        24 => wire__crate__api__data_models__provider_config_requires_api_key_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        23 => {
+        25 => {
             wire__crate__api__chat_api__regenerate_response_impl(port, ptr, rust_vec_len, data_len)
         }
-        24 => wire__crate__api__chat_api__restart_story_impl(port, ptr, rust_vec_len, data_len),
-        25 => {
+        26 => wire__crate__api__chat_api__restart_story_impl(port, ptr, rust_vec_len, data_len),
+        27 => {
             wire__crate__api__chat_api__rollback_to_message_impl(port, ptr, rust_vec_len, data_len)
         }
-        26 => wire__crate__api__chat_api__save_settings_impl(port, ptr, rust_vec_len, data_len),
-        27 => wire__crate__api__chat_api__search_memories_impl(port, ptr, rust_vec_len, data_len),
-        28 => wire__crate__api__chat_api__send_message_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__chat_api__set_api_key_impl(port, ptr, rust_vec_len, data_len),
-        30 => {
+        28 => wire__crate__api__chat_api__save_settings_impl(port, ptr, rust_vec_len, data_len),
+        29 => wire__crate__api__chat_api__search_memories_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__chat_api__send_message_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__chat_api__set_api_key_impl(port, ptr, rust_vec_len, data_len),
+        32 => {
             wire__crate__api__chat_api__set_dialogue_style_impl(port, ptr, rust_vec_len, data_len)
         }
-        31 => wire__crate__api__chat_api__should_summarize_memory_impl(
+        33 => wire__crate__api__chat_api__should_summarize_memory_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        32 => wire__crate__api__chat_api__trigger_memory_summarize_impl(
+        34 => wire__crate__api__chat_api__trigger_memory_summarize_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        33 => wire__crate__api__chat_api__validate_api_key_impl(port, ptr, rust_vec_len, data_len),
+        35 => wire__crate__api__chat_api__validate_api_key_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

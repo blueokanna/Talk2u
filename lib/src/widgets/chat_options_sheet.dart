@@ -20,6 +20,8 @@ Future<void> showChatOptionsSheet(
   BuildContext context, {
   required ChatState chatState,
   required VoidCallback onRestartStory,
+  VoidCallback? onOpenSongbook,
+  VoidCallback? onContactSettings,
   UiPreferences? preferences,
 }) {
   final theme = Theme.of(context);
@@ -48,6 +50,26 @@ Future<void> showChatOptionsSheet(
                     const SizedBox(height: 8),
                     const Divider(height: 24),
                   ],
+                  if (onContactSettings != null)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.notifications_active_outlined),
+                      title: Text(strings.contactSettings),
+                      onTap: () {
+                        Navigator.pop(sheetContext);
+                        onContactSettings();
+                      },
+                    ),
+                  if (onOpenSongbook != null)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.library_music_outlined),
+                      title: Text(strings.companionSongbook),
+                      onTap: () {
+                        Navigator.pop(sheetContext);
+                        onOpenSongbook();
+                      },
+                    ),
                   if (chatState.currentConversationId != null)
                     ListTile(
                       contentPadding: EdgeInsets.zero,
@@ -117,6 +139,14 @@ Future<void> showChatOptionsSheet(
                         color: theme.colorScheme.outline,
                       ),
                     ),
+                  ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    secondary: const Icon(Icons.headset_mic_outlined),
+                    title: Text(strings.voiceInterruptions),
+                    subtitle: Text(strings.voiceInterruptionsHint),
+                    value: preferences?.voiceInterruptions ?? false,
+                    onChanged: preferences?.setVoiceInterruptions,
                   ),
                   const Divider(height: 24),
                   Text(

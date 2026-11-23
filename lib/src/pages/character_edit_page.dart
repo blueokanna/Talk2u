@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:talk2u/src/widgets/live2d_avatar.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:talk2u/l10n/generated/app_localizations.dart';
 import 'package:talk2u/src/models/character.dart';
@@ -415,6 +416,17 @@ class _CharacterEditPageState extends State<CharacterEditPage> {
                       onPressed: _isImportingLive2d ? null : _installBundledMao,
                       icon: const Icon(Icons.download_for_offline_outlined),
                       label: Text(strings.installMaoModel),
+                    ),
+                  ),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton.tonalIcon(
+                      onPressed: _isImportingLive2d
+                          ? null
+                          : () => _live2dModelController.text =
+                                Live2dModelPaths.bundledDeepSeek,
+                      icon: const Icon(Icons.face_retouching_natural),
+                      label: const Text('DeepSeek'),
                     ),
                   ),
                 ],

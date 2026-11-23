@@ -53,10 +53,19 @@ pub(crate) struct StreamOutcome {
 impl ReplyBuffer {
     /// Records one parsed event and hands it back for emission.
     fn absorb(&mut self, line: &str) -> Option<ChatStreamEvent> {
-        let event = StreamingHandler::parse_sse_line(line)?;
-        if !self.truncated && line_reports_length_limit(line) {
-            self.truncated = true;
+        // Stop metadata can be a separate Anthropic message_delta with no
+        // text event, or share an OpenAI frame with its final content delta.
+        if let Some(json) = line_json(line) {
+            let openai = json
+                .pointer("/choices/0/finish_reason")
+                .and_then(|v| v.as_str());
+            self.saw_done |= matches!(openai, Some("stop" | "length"));
+            let reason = openai
+                .or_else(|| json.pointer("/delta/stop_reason").and_then(|v| v.as_str()))
+                .or_else(|| json.get("stop_reason").and_then(|v| v.as_str()));
+            self.truncated |= matches!(reason, Some("length" | "max_tokens"));
         }
+        let event = StreamingHandler::parse_sse_line(line)?;
         match &event {
             ChatStreamEvent::ContentDelta(delta) => self.content.push_str(delta),
             ChatStreamEvent::ThinkingDelta(delta) => self.thinking.push_str(delta),
@@ -81,35 +90,16 @@ impl ReplyBuffer {
     }
 }
 
-/// True when this SSE line says the provider stopped at a token ceiling.
-///
-/// OpenAI-compatible servers use `finish_reason: "length"`; Anthropic uses
-/// `stop_reason: "max_tokens"`. Both are parsed from JSON rather than compared
-/// as raw strings, because whitespace and field order are not stable.
-fn line_reports_length_limit(line: &str) -> bool {
+fn line_json(line: &str) -> Option<serde_json::Value> {
     let trimmed = line.trim();
     let data = if let Some(rest) = trimmed.strip_prefix("data:") {
         rest.trim()
     } else if trimmed.starts_with('{') {
         trimmed
     } else {
-        return false;
+        return None;
     };
-    if data.is_empty() || data == "[DONE]" {
-        return false;
-    }
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(data) else {
-        return false;
-    };
-    let reason = json
-        .pointer("/choices/0/finish_reason")
-        .and_then(|value| value.as_str())
-        .or_else(|| {
-            json.pointer("/delta/stop_reason")
-                .and_then(|value| value.as_str())
-        })
-        .or_else(|| json.get("stop_reason").and_then(|value| value.as_str()));
-    matches!(reason, Some("length" | "max_tokens"))
+    serde_json::from_str(data).ok()
 }
 
 #[frb(opaque)]
@@ -153,14 +143,15 @@ impl StreamingHandler {
 
         let timeout_config = StreamTimeoutConfig::for_model(model_name);
         let mut stream = crate::api::transport::post_stream(crate::api::transport::StreamRequest {
+            desktop_model: provider.id == "desktop-model",
             url: provider.api_url.clone(),
             headers: provider
                 .request_headers()
                 .map_err(|message| ChatError::AuthError { message })?,
             body: body_bytes,
-            read_timeout: std::time::Duration::from_secs(
-                timeout_config.subsequent_chunk_timeout_secs,
-            ),
+            // The socket must allow the longer first-token budget. Once data
+            // arrives, the receive loop enforces the shorter idle timeout.
+            read_timeout: std::time::Duration::from_secs(timeout_config.first_chunk_timeout_secs),
         })
         .await
         .map_err(|error| {
@@ -180,7 +171,7 @@ impl StreamingHandler {
         let subsequent_chunk_timeout =
             std::time::Duration::from_secs(timeout_config.subsequent_chunk_timeout_secs);
 
-        loop {
+        'receive: loop {
             let chunk_timeout = if chunk_count == 0 {
                 first_chunk_timeout
             } else {
@@ -248,7 +239,7 @@ impl StreamingHandler {
                 // the peer will never send would report a second, wrong failure
                 // and hide the one the server actually gave.
                 let terminal = matches!(event, ChatStreamEvent::Error(_));
-                if emit_done || !matches!(event, ChatStreamEvent::Done) {
+                if !matches!(event, ChatStreamEvent::Done) {
                     on_event(event);
                 }
                 if terminal {
@@ -257,17 +248,25 @@ impl StreamingHandler {
                     });
                     return Err(ChatError::StreamError { message });
                 }
+                if reply.saw_done {
+                    break 'receive;
+                }
             }
         }
 
-        if let Some(line) = decoder.finish().map_err(|error| {
-            let message = format!("[{model_name}] {error}");
-            on_event(ChatStreamEvent::Error(message.clone()));
-            ChatError::StreamError { message }
-        })? && let Some(event) = reply.absorb(&line)
+        // Completion ends the provider attempt even when the HTTP peer keeps
+        // the socket open. Drop its receiver before validating/emitting Done.
+        drop(stream);
+        if !reply.saw_done
+            && let Some(line) = decoder.finish().map_err(|error| {
+                let message = format!("[{model_name}] {error}");
+                on_event(ChatStreamEvent::Error(message.clone()));
+                ChatError::StreamError { message }
+            })?
+            && let Some(event) = reply.absorb(&line)
         {
             let terminal = matches!(event, ChatStreamEvent::Error(_));
-            if emit_done || !matches!(event, ChatStreamEvent::Done) {
+            if !matches!(event, ChatStreamEvent::Done) {
                 on_event(event);
             }
             if terminal {
@@ -308,6 +307,9 @@ impl StreamingHandler {
             return Err(ChatError::StreamError { message });
         }
 
+        if emit_done {
+            on_event(ChatStreamEvent::Done);
+        }
         Ok(StreamOutcome {
             content: reply.content,
             thinking: reply.thinking,
@@ -526,8 +528,159 @@ impl StreamingHandler {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    fn line_reports_length_limit(line: &str) -> bool {
+        let mut reply = super::ReplyBuffer::default();
+        reply.absorb(line);
+        reply.truncated
+    }
     use super::*;
+
+    // Keep HTTP open after the supplied frames until the test releases it.
+    // A parser that waits for EOF instead of its completion marker will time out.
+    pub(crate) fn provider_stream(
+        frames: &str,
+    ) -> (
+        ProviderRuntime,
+        std::sync::mpsc::Sender<()>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use courierust::courierust_body::Body;
+        use courierust::courierust_http::header::{HeaderName, HeaderValue};
+        use courierust::courierust_http::request::Request;
+        use courierust::courierust_http::response::Response;
+        use courierust::courierust_server::{Server, ServerConfig};
+        use std::sync::{Arc, Mutex};
+
+        // The production client uses HTTP/2 prior knowledge for cleartext
+        // URLs, so the fixture must speak HTTP/2 as well as HTTP/1.1.
+        let listener = Server::bind_with_config(
+            "127.0.0.1:0",
+            ServerConfig {
+                http2: true,
+                ..ServerConfig::default()
+            },
+        )
+        .unwrap();
+        let address = listener.local_addr().unwrap();
+        let frames = frames.as_bytes().to_vec();
+        let (release, wait) = std::sync::mpsc::channel();
+        // Retaining each producer keeps the HTTP body open until the test
+        // explicitly acknowledges that the completion was already delivered.
+        let producers = Arc::new(Mutex::new(Vec::new()));
+        let held_producers = Arc::clone(&producers);
+        let handle = listener
+            .serve_background(move |_request: Request<Body>| {
+                let (sender, body) = courierust::courierust_body::channel();
+                sender
+                    .send(courierust::Bytes::from(frames.clone()))
+                    .unwrap();
+                held_producers.lock().unwrap().push(sender);
+                let mut response = Response::with_status(200.into());
+                response.headers.insert(
+                    HeaderName::from_static("content-type"),
+                    HeaderValue::from_static("text/event-stream"),
+                );
+                response.body = body;
+                response
+            })
+            .unwrap();
+        let server = std::thread::spawn(move || {
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(5));
+            producers.lock().unwrap().clear();
+            handle.stop();
+        });
+        (
+            ProviderRuntime {
+                id: "custom".into(),
+                api_url: format!("http://{address}/chat"),
+                api_key: String::new(),
+                protocol: super::super::provider::WireProtocol::OpenAi,
+                max_output_tokens: 1024,
+            },
+            release,
+            server,
+        )
+    }
+
+    #[tokio::test]
+    async fn completion_returns_before_http_eof_and_emits_done_once() {
+        let (provider, release, server) = provider_stream(concat!(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        ));
+        let events = std::cell::RefCell::new(Vec::new());
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            StreamingHandler::stream_chat(
+                &provider,
+                serde_json::json!({"model":"test"}),
+                |event| events.borrow_mut().push(event),
+            ),
+        )
+        .await;
+        let _ = release.send(());
+        server.join().unwrap();
+        assert_eq!(
+            result.expect("must not wait for HTTP EOF").unwrap().0,
+            "hello"
+        );
+        let events = events.borrow();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, ChatStreamEvent::Done))
+                .count(),
+            1
+        );
+        assert!(matches!(events.last(), Some(ChatStreamEvent::Done)));
+    }
+
+    #[tokio::test]
+    async fn empty_completion_emits_error_without_done() {
+        let (provider, release, server) = provider_stream("data: [DONE]\n\n");
+        let events = std::cell::RefCell::new(Vec::new());
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            StreamingHandler::stream_chat(
+                &provider,
+                serde_json::json!({"model":"test"}),
+                |event| events.borrow_mut().push(event),
+            ),
+        )
+        .await;
+        let _ = release.send(());
+        server.join().unwrap();
+        assert!(result.unwrap().is_err());
+        assert!(matches!(
+            events.borrow().as_slice(),
+            [ChatStreamEvent::Error(_)]
+        ));
+    }
+
+    #[test]
+    fn anthropic_metadata_marks_truncation_before_message_stop() {
+        let mut reply = ReplyBuffer::default();
+        assert!(
+            reply
+                .absorb(r#"data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}"#)
+                .is_none()
+        );
+        assert!(reply.truncated);
+        assert!(!reply.saw_done);
+        reply.absorb(r#"data: {"type":"message_stop"}"#);
+        assert!(reply.saw_done);
+    }
+
+    #[test]
+    fn final_content_and_finish_reason_are_both_preserved() {
+        let mut reply = ReplyBuffer::default();
+        reply.absorb(r#"data: {"choices":[{"index":0,"delta":{"content":"tail"},"finish_reason":"length"}]}"#);
+        assert_eq!(reply.content, "tail");
+        assert!(reply.truncated);
+        assert!(reply.saw_done);
+    }
 
     #[test]
     fn test_parse_content_delta() {

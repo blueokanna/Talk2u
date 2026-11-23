@@ -13,11 +13,14 @@ import 'package:talk2u/src/services/accelerator_telemetry_service.dart';
 import 'package:talk2u/src/rendering/motion_policy.dart';
 import 'package:talk2u/src/rendering/avatar_frame_gate.dart';
 import 'package:talk2u/src/services/offline_speech_service.dart';
+import 'package:talk2u/src/services/companion_behavior.dart';
 import 'package:talk2u/src/theme/app_shapes.dart';
 import 'package:webview_cef/webview_cef.dart';
 import 'package:webview_windows/webview_windows.dart' as windows_webview;
 
 abstract final class Live2dModelPaths {
+  static const bundledDeepSeek =
+      'asset:///model/Live2d/deepseek/deepseek_l2d/deepseek.model3.json';
   static const bundledMao =
       'asset:///model/Live2d/mao/runtime/mao_pro.model3.json';
 }
@@ -50,6 +53,10 @@ class Live2dAvatarController extends ChangeNotifier {
   int get revision => _revision;
   Offset _gaze = Offset.zero;
   Offset get gaze => _gaze;
+  bool _tracking = false;
+  bool get tracking => _tracking;
+  Set<String> _supportedCues = const {};
+  bool supports(String cue) => _supportedCues.contains(cue);
 
   /// Normalized mirrored screen coordinates: left/top -1, right/bottom +1.
   void lookAt(double x, double y) {
@@ -57,12 +64,18 @@ class Live2dAvatarController extends ChangeNotifier {
       x.isFinite ? x.clamp(-1.0, 1.0) : 0,
       y.isFinite ? y.clamp(-1.0, 1.0) : 0,
     );
-    if ((next - _gaze).distanceSquared < 0.0001) return;
+    if (_tracking && (next - _gaze).distanceSquared < 0.0001) return;
+    _tracking = true;
     _gaze = next;
     notifyListeners();
   }
 
-  void clearGaze() => lookAt(0, 0);
+  void clearGaze() {
+    if (!_tracking) return;
+    _tracking = false;
+    _gaze = Offset.zero;
+    notifyListeners();
+  }
 
   void perform(String cue) {
     if (cue.isEmpty) return;
@@ -76,6 +89,7 @@ class Live2dAvatar extends StatefulWidget {
   final String modelPath;
   final Live2dAvatarController? controller;
   final VoidCallback? onTap;
+  final ValueChanged<AvatarTouch>? onTouch;
 
   /// Set false for hidden IndexedStack/Offstage children. Route visibility also
   /// follows TickerMode; paint occlusion cannot be inferred by a platform view.
@@ -86,6 +100,7 @@ class Live2dAvatar extends StatefulWidget {
     required this.modelPath,
     this.controller,
     this.onTap,
+    this.onTouch,
     this.visible = true,
   });
 
@@ -131,7 +146,10 @@ class _Live2dAvatarState extends State<Live2dAvatar>
       'active': _active,
       'reducedMotion': _reducedMotion,
     });
-    if (_active && _rendererReady) _pushSpeechState();
+    if (_active && _rendererReady) {
+      _pushSpeechState();
+      _syncController();
+    }
   }
 
   MethodChannel? _channel;
@@ -143,6 +161,7 @@ class _Live2dAvatarState extends State<Live2dAvatar>
   int _lastCueRevision = -1;
   int _lastControllerRevision = -1;
   Offset? _lastGaze;
+  bool? _lastTracking;
   String? _error;
   Map<String, dynamic>? _readyDetails;
   bool _diagnosticsLoading = false;
@@ -178,6 +197,8 @@ class _Live2dAvatarState extends State<Live2dAvatar>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.removeListener(_syncController);
+      oldWidget.controller?._supportedCues = const {};
+      widget.controller?._supportedCues = _supportedCues;
       widget.controller?.addListener(_syncController);
       _lastControllerRevision = widget.controller?.revision ?? -1;
     }
@@ -191,9 +212,17 @@ class _Live2dAvatarState extends State<Live2dAvatar>
   void _syncController({bool force = false}) {
     final controller = widget.controller;
     if (controller == null || !_rendererReady) return;
-    if (_active && !_reducedMotion && controller.gaze != _lastGaze) {
+    if (_active &&
+        !_reducedMotion &&
+        (controller.gaze != _lastGaze ||
+            controller.tracking != _lastTracking)) {
       _lastGaze = controller.gaze;
-      _invoke('setGaze', {'x': controller.gaze.dx, 'y': controller.gaze.dy});
+      _lastTracking = controller.tracking;
+      _invoke('setGaze', {
+        'x': controller.gaze.dx,
+        'y': controller.gaze.dy,
+        'tracking': controller.tracking,
+      });
     }
     if (!force && controller.revision == _lastControllerRevision) return;
     _lastControllerRevision = controller.revision;
@@ -539,7 +568,14 @@ class _Live2dAvatarState extends State<Live2dAvatar>
             : null;
         _recoverableError =
             status['type'] == 'error' && status['recoverable'] == true;
-        if (status['type'] == 'ready') _readyDetails = status;
+        if (status['type'] == 'ready') {
+          _readyDetails = status;
+          widget.controller?._supportedCues = _supportedCues;
+        } else if (status['type'] == 'error') {
+          _readyDetails = null;
+          _rendererReady = false;
+          widget.controller?._supportedCues = const {};
+        }
       });
       if (status['type'] == 'ready' && !_rendererReady) {
         _rendererReady = true;
@@ -559,6 +595,10 @@ class _Live2dAvatarState extends State<Live2dAvatar>
     }
   }
 
+  Set<String> get _supportedCues =>
+      (_readyDetails?['cueCoverage'] as List?)?.whereType<String>().toSet() ??
+      const {};
+
   void _scheduleRendererRestart() {
     if (_restartScheduled) return;
     _restartScheduled = true;
@@ -569,6 +609,7 @@ class _Live2dAvatarState extends State<Live2dAvatar>
   }
 
   void _restartRenderer() {
+    widget.controller?._supportedCues = const {};
     _rendererReady = false;
     _wasSpeaking = false;
     _lastGaze = null;
@@ -651,6 +692,7 @@ class _Live2dAvatarState extends State<Live2dAvatar>
 
   @override
   void dispose() {
+    widget.controller?._supportedCues = const {};
     _viewGeneration++;
     WidgetsBinding.instance.removeObserver(this);
     OfflineSpeechService.instance.removeListener(_syncMouth);
@@ -717,11 +759,42 @@ class _Live2dAvatarState extends State<Live2dAvatar>
         fit: StackFit.expand,
         children: [
           renderer,
-          if (widget.onTap != null)
+          if (widget.onTap != null || widget.onTouch != null)
             Positioned.fill(
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: widget.onTap,
+              child: LayoutBuilder(
+                builder: (context, bounds) => GestureDetector(
+                  behavior: HitTestBehavior.translucent,
+                  onTapUp: (tap) async {
+                    final channel = _channel;
+                    if (widget.onTouch == null ||
+                        channel == null ||
+                        !_rendererReady) {
+                      widget.onTap?.call();
+                      return;
+                    }
+                    try {
+                      final area = await channel
+                          .invokeMethod<String>('hitTest', {
+                            'x': tap.localPosition.dx / bounds.maxWidth,
+                            'y': tap.localPosition.dy / bounds.maxHeight,
+                          });
+                      if (!mounted ||
+                          !_active ||
+                          !identical(channel, _channel)) {
+                        return;
+                      }
+                      for (final region in AvatarTouch.values) {
+                        if (region.name == area) {
+                          widget.onTouch?.call(region);
+                          return;
+                        }
+                      }
+                      widget.onTap?.call();
+                    } on PlatformException {
+                      /* A retiring platform view can reject a tap. */
+                    }
+                  },
+                ),
               ),
             ),
           if (_readyDetails != null)

@@ -10,9 +10,13 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:talk2u/src/l10n/app_strings.dart';
 import 'package:talk2u/src/lexicon/moss_voice_catalog.dart';
+import 'package:talk2u/src/lexicon/companion_lexicon.dart' show sungVowel;
 import 'package:talk2u/src/lexicon/speech_cue_lexicon.dart';
 import 'package:talk2u/src/services/speech_stream.dart';
 import 'package:talk2u/src/services/speech_text_normalizer.dart';
+import 'package:talk2u/src/lexicon/song_score.dart';
+import 'package:talk2u/src/services/recording_library.dart';
+import 'package:talk2u/src/services/vocal_melody.dart';
 
 export 'package:talk2u/src/lexicon/moss_voice_catalog.dart' show MossVoice;
 
@@ -33,8 +37,9 @@ enum MossOperation {
 class _MossAudio {
   final File file;
   final List<double> amplitudeEnvelope;
+  final int textLength;
 
-  const _MossAudio(this.file, this.amplitudeEnvelope);
+  const _MossAudio(this.file, this.amplitudeEnvelope, this.textLength);
 }
 
 class _MossCancelled implements Exception {
@@ -88,17 +93,24 @@ class MossTtsService extends ChangeNotifier {
     _completeSubscription = _player.onPlayerComplete.listen((_) {
       final completer = _playbackCompleter;
       if (completer != null && !completer.isCompleted) completer.complete();
-    });
+    }, onError: _playbackError);
     _durationSubscription = _player.onDurationChanged.listen((duration) {
       _playbackDuration = duration;
-    });
+    }, onError: _playbackError);
     _positionSubscription = _player.onPositionChanged.listen((position) {
       _positionAnchor = position;
       _playbackClock.reset();
       if (!_playbackClock.isRunning) _playbackClock.start();
       _updateLipSync();
-    });
+    }, onError: _playbackError);
     _channel.setMethodCallHandler(_handleNativeCall);
+  }
+
+  void _playbackError(Object error, StackTrace stack) {
+    final playback = _playbackCompleter;
+    if (playback != null && !playback.isCompleted) {
+      playback.completeError(error, stack);
+    }
   }
 
   /// Handles the one native callback the MOSS channel sends.
@@ -160,6 +172,8 @@ class MossTtsService extends ChangeNotifier {
   Duration _positionAnchor = Duration.zero;
   List<double> _amplitudeEnvelope = const [];
   File? _currentOutput;
+  ({String voice, SongScore score, _MossAudio audio})? _lastSong;
+  ({String voice, VocalTone tone})? _singingTone;
   final Map<File, int> _pendingOutputs = {};
   Future<void>? _nativeInitializationFuture;
   Future<void>? _stopFuture;
@@ -172,6 +186,11 @@ class MossTtsService extends ChangeNotifier {
   bool _disposed = false;
   double _segmentProgressStart = 0;
   double _segmentProgressEnd = 1;
+  int? _streamOffset;
+  int _streamChunkLength = 0;
+  int? get streamingTextPosition => _streamOffset == null
+      ? null
+      : _streamOffset! + (_streamChunkLength * playbackProgress).floor();
   int _operation = 0;
   String _voiceId = voices.first.id;
 
@@ -351,6 +370,8 @@ class MossTtsService extends ChangeNotifier {
       final model = await _channel.invokeMapMethod<dynamic, dynamic>(
         'importModel',
       );
+      await stopSpeaking();
+      await _forgetSong();
       ready = model != null;
       runtimeInitialized = model?['initialized'] == true;
       if (model?['bytes'] is num) {
@@ -393,6 +414,8 @@ class MossTtsService extends ChangeNotifier {
       final model = await _channel.invokeMapMethod<dynamic, dynamic>(
         'importModelZip',
       );
+      await stopSpeaking();
+      await _forgetSong();
       ready = model != null;
       runtimeInitialized = model?['initialized'] == true;
       if (model?['bytes'] is num) {
@@ -453,6 +476,116 @@ class MossTtsService extends ChangeNotifier {
   Future<void> speakToCompletion(String text) =>
       _speak(text, toCompletion: true);
 
+  Future<void> singToCompletion(
+    SongEntry score, {
+    VoidCallback? onStarted,
+  }) async {
+    final token = ++_operation;
+    await _stopCurrentSpeech();
+    if (token != _operation || _disposed) return;
+    generating = true;
+    lastError = null;
+    lastErrorCode = null;
+    notifyListeners();
+    try {
+      final _MossAudio audio;
+      if (score is RecordedTrack) {
+        final source = await RecordingLibrary.instance.source(score);
+        final envelope = Float32List(source.envelope.length);
+        for (var i = 0; i < envelope.length; i++) {
+          envelope[i] = source.envelope[i] / 255;
+        }
+        audio = _MossAudio(File(source.path), envelope, 1);
+      } else {
+        await initialize();
+        if (token != _operation) return;
+        if (!ready) throw StateError(AppStrings.current.mossImportFirst);
+        audio = await _prepareSong(score as SongScore, token);
+      }
+      if (token != _operation) return;
+      generating = false;
+      _segmentProgressStart = 0;
+      _segmentProgressEnd = 1;
+      await _playAudio(audio, token, Completer<void>(), onStarted: onStarted);
+    } catch (error) {
+      if (token == _operation) {
+        lastError = error.toString();
+        rethrow;
+      }
+    } finally {
+      if (token == _operation) {
+        _stopLipSyncClock();
+        generating = speaking = false;
+        playbackAmplitude = 0;
+        notifyListeners();
+      }
+      await _deletePendingOutputs(operation: token);
+    }
+  }
+
+  Future<_MossAudio> _prepareSong(SongScore score, int token) async {
+    final saved = _lastSong;
+    if (saved != null &&
+        saved.voice == _voiceId &&
+        saved.score.beatMs == score.beatMs &&
+        saved.score.notation == score.notation &&
+        await saved.audio.file.exists()) {
+      return saved.audio;
+    }
+    if (token != _operation) throw const _MossCancelled();
+    final cachedTone = _singingTone;
+    VocalTone tone;
+    if (cachedTone != null && cachedTone.voice == _voiceId) {
+      tone = cachedTone.tone;
+    } else {
+      if (!runtimeInitialized) await _initializeNativeRuntime();
+      try {
+        tone = await _sampleSingingTone(token, 0, 18);
+      } on FormatException {
+        tone = await _sampleSingingTone(token, 1, 36);
+      }
+      if (token != _operation) throw const _MossCancelled();
+      _singingTone = (voice: _voiceId, tone: tone);
+    }
+    final cache = await _temporaryDirectory();
+    if (token != _operation) throw const _MossCancelled();
+    final path =
+        '${cache.path}/talk2u-moss-song-$token-${DateTime.now().microsecondsSinceEpoch}.wav';
+    final file = File(path);
+    try {
+      final envelope = await Isolate.run(() {
+        renderVocalMelody(tone, score, path);
+        return buildWavAmplitudeEnvelope(path);
+      });
+      if (token != _operation || _disposed) throw const _MossCancelled();
+      final audio = _MossAudio(file, envelope, 1);
+      _lastSong = (voice: _voiceId, score: score, audio: audio);
+      if (saved != null) await _deleteAudio(saved.audio.file);
+      return audio;
+    } catch (_) {
+      await _deleteAudio(file);
+      rethrow;
+    }
+  }
+
+  Future<VocalTone> _sampleSingingTone(int token, int index, int frames) async {
+    final vowel = await _synthesizeChunk(
+      sungVowel,
+      token,
+      index,
+      maxFrames: frames,
+      envelope: false,
+    );
+    return compute(analyzeVocalTone, vowel.file.path);
+  }
+
+  Future<void> _forgetSong() async {
+    _singingTone = null;
+    final song = _lastSong;
+    _lastSong = null;
+    if (song != null) await _deleteAudio(song.audio.file);
+  }
+
   Future<void> _speak(String text, {required bool toCompletion}) async {
     final normalized = SpeechTextNormalizer.clean(text);
     // Empty / stage-direction-only input must not load a large model.
@@ -492,6 +625,7 @@ class MossTtsService extends ChangeNotifier {
   Future<void> speakStream(
     Stream<String> textDeltas, {
     bool toCompletion = false,
+    void Function(String raw, String spoken)? onSpeakable,
   }) async {
     if (_disposed) return;
     final operation = ++_operation;
@@ -516,7 +650,9 @@ class MossTtsService extends ChangeNotifier {
     lastError = null;
     lastErrorCode = null;
     notifyListeners();
-    unawaited(_runSpeechStream(textDeltas, operation, startup, completion));
+    unawaited(
+      _runSpeechStream(textDeltas, operation, startup, completion, onSpeakable),
+    );
     await startup.future;
     if (toCompletion) await completion.future;
   }
@@ -532,8 +668,9 @@ class MossTtsService extends ChangeNotifier {
     int operation,
     Completer<void> startup,
     Completer<void> completion,
+    void Function(String raw, String spoken)? onSpeakable,
   ) async {
-    final segmenter = SpeechStreamSegmenter();
+    final segmenter = SpeechStreamSegmenter(onSpeakable: onSpeakable);
     final blocks = StreamController<String>();
     final iterator = StreamIterator<String>(blocks.stream);
     _speechSegmenter = segmenter;
@@ -571,6 +708,7 @@ class MossTtsService extends ChangeNotifier {
         return;
       }
       var index = 0;
+      var playedLength = 0;
       var current = await _synthesizeChunk(
         iterator.current,
         operation,
@@ -594,7 +732,10 @@ class MossTtsService extends ChangeNotifier {
           });
         }
         try {
+          _streamOffset = playedLength;
+          _streamChunkLength = current.textLength;
           await _playAudio(current, operation, startup);
+          playedLength += current.textLength;
         } finally {
           clauseTimer?.cancel();
         }
@@ -828,8 +969,10 @@ class MossTtsService extends ChangeNotifier {
   Future<_MossAudio> _synthesizeChunk(
     String text,
     int operation,
-    int index,
-  ) async {
+    int index, {
+    int maxFrames = 375,
+    bool envelope = true,
+  }) async {
     if (operation != _operation) throw const _MossCancelled();
     final cache = await _temporaryDirectory();
     if (operation != _operation) throw const _MossCancelled();
@@ -844,7 +987,7 @@ class MossTtsService extends ChangeNotifier {
             'outputPath': output.path,
             'text': text,
             'voice': _voiceId,
-            'maxFrames': 375,
+            'maxFrames': maxFrames,
             'seed': DateTime.now().microsecondsSinceEpoch + index,
           });
       if (operation != _operation) throw const _MossCancelled();
@@ -867,11 +1010,11 @@ class MossTtsService extends ChangeNotifier {
       if (!await isPlayableMossWav(output)) {
         throw StateError(AppStrings.current.mossAudioInvalid);
       }
-      final envelope = await Isolate.run(
-        () => buildWavAmplitudeEnvelope(output.path),
-      );
+      final amplitude = envelope
+          ? await Isolate.run(() => buildWavAmplitudeEnvelope(output.path))
+          : Float32List(0);
       if (operation != _operation) throw const _MossCancelled();
-      return _MossAudio(output, envelope);
+      return _MossAudio(output, amplitude, text.length);
     } catch (_) {
       await _deleteAudio(output);
       rethrow;
@@ -881,8 +1024,9 @@ class MossTtsService extends ChangeNotifier {
   Future<void> _playAudio(
     _MossAudio audio,
     int operation,
-    Completer<void> startup,
-  ) async {
+    Completer<void> startup, {
+    VoidCallback? onStarted,
+  }) async {
     if (operation != _operation) throw const _MossCancelled();
     _currentOutput = audio.file;
     _amplitudeEnvelope = audio.amplitudeEnvelope;
@@ -894,6 +1038,8 @@ class MossTtsService extends ChangeNotifier {
     );
     _positionAnchor = Duration.zero;
     final playback = Completer<void>();
+    // The native codec may fail before play() returns its startup acknowledgement.
+    playback.future.ignore();
     _playbackCompleter = playback;
     await _queuePlayer(() async {
       if (operation != _operation) throw const _MossCancelled();
@@ -901,6 +1047,7 @@ class MossTtsService extends ChangeNotifier {
     });
     if (operation != _operation) throw const _MossCancelled();
     speaking = true;
+    onStarted?.call();
     playbackAmplitude = 0;
     playbackProgress = _segmentProgressStart;
     _startLipSyncClock();
@@ -975,6 +1122,7 @@ class MossTtsService extends ChangeNotifier {
   }
 
   Future<void> _stopCurrentSpeechOnce() async {
+    _streamOffset = null;
     final outputs = _pendingOutputs.keys.toList(growable: false);
     // Cancel the text side before the audio side: an unawaited producer must
     // not enqueue a chunk after cancellation has completed.
@@ -1023,6 +1171,7 @@ class MossTtsService extends ChangeNotifier {
   Future<void> deleteModel() async {
     if (downloading) throw StateError(AppStrings.current.mossImportBusyWait);
     await stopSpeaking();
+    await _forgetSong();
     if (supported) {
       await _channel.invokeMethod<void>('deleteModel');
     }
@@ -1047,7 +1196,9 @@ class MossTtsService extends ChangeNotifier {
   /// Called from Android memory pressure. The file owned by the current playback
   /// is left alone, and nothing here touches the installed deployment package.
   Future<void> trimAudioCache() async {
-    if (_disposed || speaking) return;
+    if (_disposed || speaking || generating) return;
+    _singingTone = null;
+    _lastSong = null;
     await _cleanupAudioCache();
     notifyListeners();
   }
@@ -1074,8 +1225,10 @@ class MossTtsService extends ChangeNotifier {
   }
 
   Future<void> _cleanupAudioCache() async {
+    final token = _operation;
     final cache = await _temporaryDirectory();
     await for (final entity in cache.list()) {
+      if (token != _operation) return;
       if (entity is! File ||
           !entity.uri.pathSegments.last.startsWith('talk2u-moss-')) {
         continue;
@@ -1108,6 +1261,7 @@ class MossTtsService extends ChangeNotifier {
     _durationSubscription?.cancel();
     _positionSubscription?.cancel();
     _player.dispose();
+    unawaited(_forgetSong());
     super.dispose();
   }
 }

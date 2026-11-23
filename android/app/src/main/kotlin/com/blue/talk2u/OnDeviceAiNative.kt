@@ -22,6 +22,8 @@ internal class OnDeviceAiNative private constructor() {
         @JvmStatic
         external fun inspectGguf(path: String): String?
 
+        @JvmStatic external fun deliverContact(directory: String, conversation: String, event: String, text: String, occasion: String, persona: String, language: String): String?
+
         /** Renders the ChatML prompt for a JSON array of `{role, content}`. */
         @JvmStatic
         external fun buildChatMlPrompt(messagesJson: String): String?
@@ -49,6 +51,7 @@ internal data class GgmlSnapshot(
     val htpDevice: Boolean,
     val devices: List<String>,
     val error: String?,
+    val openClDevice: Boolean = false,
 ) {
     /** True only when the HTP backend is actually registered in this process. */
     val htpReady: Boolean
@@ -94,6 +97,13 @@ internal object GgmlProbe {
             htpRegistered = json.optBoolean("htpRegistered"),
             htpDevice = json.optBoolean("htpDevice"),
             devices = devices,
+            openClDevice = json.optJSONArray("devices")?.let { list ->
+                (0 until list.length()).any { i ->
+                    val device = list.optJSONObject(i)
+                    device?.optString("backend").equals("OpenCL", true) ||
+                        device?.optString("name")?.startsWith("OpenCL", true) == true
+                }
+            } == true,
             error = null,
         )
     }
