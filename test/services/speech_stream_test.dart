@@ -27,6 +27,30 @@ void main() {
     expect(segmenter.add('然后笑了。'), ['他说（真的吗？当然！）然后笑了。']);
   });
 
+  test('resumes scanning nested brackets across deltas and clause cuts', () {
+    final raw = <String>[];
+    final segmenter = SpeechStreamSegmenter(
+      onSpeakable: (text, _) => raw.add(text),
+    );
+    expect(segmenter.add('先说，后面（【'), isEmpty);
+    expect(segmenter.takeClause(), isNotNull);
+    expect(segmenter.add('真的？】还在括号内！'), isEmpty);
+    expect(segmenter.takeSentences(), isEmpty);
+    segmenter.add('）结束。第二句。第三句。');
+    expect(raw, ['先说，', '后面（【真的？】还在括号内！）结束。', '第二句。', '第三句。']);
+    expect(segmenter.hasPending, isFalse);
+  });
+
+  test('counts the minimum length from each new sentence', () {
+    final raw = <String>[];
+    final segmenter = SpeechStreamSegmenter(
+      minimumSentenceRunes: 2,
+      onSpeakable: (text, _) => raw.add(text),
+    );
+    segmenter.add('开始。短。继续。再来一次。');
+    expect(raw, ['开始。', '短。继续。', '再来一次。']);
+  });
+
   test('fenced code is never spoken, even when the fence is split', () {
     final segmenter = SpeechStreamSegmenter();
     expect(segmenter.add('看这个：``'), isEmpty);

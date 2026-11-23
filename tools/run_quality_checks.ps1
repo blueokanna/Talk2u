@@ -3,8 +3,7 @@
 #   pwsh tools/run_quality_checks.ps1
 #   pwsh tools/run_quality_checks.ps1 -SkipRust -SkipAndroid
 #
-# Every step prints the command it runs and stops on the first failure, so the
-# local result matches the CI job order.
+# Each step reports its result. The script exits nonzero if any gate failed.
 [CmdletBinding()]
 param(
     [switch]$SkipRust,
@@ -56,13 +55,19 @@ if (-not $SkipFlutter) {
     Invoke-Step 'Dart formatting'         'dart format --output=none --set-exit-if-changed lib test'
     Invoke-Step 'Dart analyzer'           'flutter analyze lib test'
     Invoke-Step 'Flutter tests'           'flutter test --no-pub'
+    Invoke-Step 'Android ARM64 Dart AOT'  'flutter assemble --output=build/quality-aot -dTargetPlatform=android-arm64 -dBuildMode=release android_aot_bundle_release_android-arm64'
     Invoke-Step 'Avatar frame gate'       'node --test --test-isolation=none test/rendering/avatar_frame_gate_test.cjs'
     Invoke-Step 'Native host tooling'     'python -m unittest discover -s tools -p "test_*.py" -v'
 }
 
 if (-not $SkipAndroid) {
+    $wrapper = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        '.\gradlew.bat'
+    } else {
+        'bash gradlew'
+    }
     Invoke-Step 'Android JVM unit tests' `
-        'bash gradlew --no-daemon :app:testDebugUnitTest -Ptalk2u.cubismSdkRoot=/nonexistent -Ptalk2u.requireCubism=false' `
+        "$wrapper --no-daemon :app:testDebugUnitTest '-Ptalk2u.cubismSdkRoot=/nonexistent' '-Ptalk2u.requireCubism=false'" `
         'android'
 }
 

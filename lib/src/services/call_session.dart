@@ -78,6 +78,7 @@ class CallSession extends ChangeNotifier {
   Future<void>? _openingCapture;
   bool _microphonePaused = false;
   bool _holdCaptureForPlayback = false;
+  bool _waitingForFirstUtterance = false;
   bool _voiceInterruptions = false;
   bool _acceptResponses = false;
   bool _disposed = false;
@@ -92,6 +93,18 @@ class CallSession extends ChangeNotifier {
   CallPhase get phase => _phase;
   bool get active => _phase != CallPhase.idle && _phase != CallPhase.halted;
   bool get isBusy => _busy;
+  bool get canSpeakOpening =>
+      _waitingForFirstUtterance &&
+      _phase == CallPhase.listening &&
+      !_microphonePaused;
+
+  Future<void> speakOpening(String line) async {
+    if (!canSpeakOpening) return;
+    _waitingForFirstUtterance = false;
+    _holdCaptureForPlayback = true;
+    await onResponseCompleted(line);
+  }
+
   String? get lastError => _lastError;
   int get bargeInCount => _bargeInCount;
   // An opening line precedes this call's echo check. A song can also be
@@ -129,6 +142,7 @@ class CallSession extends ChangeNotifier {
     _lastError = null;
     _microphonePaused = false;
     _acceptResponses = true;
+    _waitingForFirstUtterance = openingLine == null;
     _dispatchGraceUntil = null;
     try {
       await _port.initialize();
@@ -221,6 +235,7 @@ class CallSession extends ChangeNotifier {
   }
 
   Future<void> _interrupt() async {
+    _waitingForFirstUtterance = false;
     final generation = ++_generation;
     final drain = _phase == CallPhase.speaking && !acousticBargeIn;
     _acceptResponses = false;
@@ -452,6 +467,9 @@ class CallSession extends ChangeNotifier {
   }
 
   void _handleFrameEnergy(double rms) {
+    if (canSpeakOpening && rms >= _gate.minimumThreshold) {
+      _waitingForFirstUtterance = false;
+    }
     if (!acousticBargeIn || _interruptOperation != null) return;
     if (_phase != CallPhase.speaking && _phase != CallPhase.thinking) return;
     final grace = _dispatchGraceUntil;
@@ -483,6 +501,7 @@ class CallSession extends ChangeNotifier {
   }) async {
     final generation = ++_generation;
     _busy = true;
+    _waitingForFirstUtterance = false;
     final performance = selection ?? performanceRequest(transcript);
     final perform = onPerformance;
     if (performance != null && perform != null) {

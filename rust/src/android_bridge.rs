@@ -48,6 +48,14 @@ pub extern "system" fn Java_com_blue_talk2u_OnDeviceAiNative_deliverContact<'loc
                 Ok(conv) => conv.messages,
                 Err(error) => return reply(env, failure(&error.to_string())),
             };
+            let event_id = event.to_string();
+            // Android may restart between committing the message and posting its
+            // notification. Reuse the saved line while it is still the last turn.
+            if let Some(message) = history.last()
+                && message.id == event_id && message.role == MessageRole::Assistant && message.model == "companion"
+            {
+                return reply(env, serde_json::json!({"ok":true,"delivered":true,"recovered":true,"text":message.content}).to_string());
+            }
             if history
                 .iter()
                 .rev()
@@ -62,7 +70,11 @@ pub extern "system" fn Java_com_blue_talk2u_OnDeviceAiNative_deliverContact<'loc
             chat_api::init_app(path);
             let prompt = chat_api::companion_prompt(
                 Some(id.clone()),
-                persona.to_string(),
+                history
+                    .iter()
+                    .find(|m| m.role == MessageRole::System)
+                    .map(|m| m.content.clone())
+                    .unwrap_or_else(|| persona.to_string()),
                 occasion.to_string(),
                 language.to_string(),
             );
@@ -70,19 +82,23 @@ pub extern "system" fn Java_com_blue_talk2u_OnDeviceAiNative_deliverContact<'loc
             if let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                && let Ok(draft) =
-                    runtime.block_on(chat_api::draft_companion_line(prompt, String::new()))
-                && !draft.is_empty()
-                && draft.chars().count() <= 280
-                && !draft.contains("<think>")
-                && !history.iter().rev().take(12).any(|m| m.content == draft)
             {
-                line = draft;
+                let result =
+                    runtime.block_on(chat_api::draft_companion_line(prompt, String::new()));
+                runtime.shutdown_background();
+                if let Ok(draft) = result
+                    && !draft.is_empty()
+                    && draft.chars().count() <= 280
+                    && !draft.contains("<think>")
+                    && !history.iter().rev().take(12).any(|m| m.content == draft)
+                {
+                    line = draft;
+                }
             }
             let result = store.deliver_contact(
                 &id,
                 Message {
-                    id: event.to_string(),
+                    id: event_id,
                     role: MessageRole::Assistant,
                     content: line.clone(),
                     thinking_content: None,
@@ -90,7 +106,7 @@ pub extern "system" fn Java_com_blue_talk2u_OnDeviceAiNative_deliverContact<'loc
                     timestamp: crate::api::clock::now_millis(),
                     message_type: MessageType::Say,
                 },
-                &history,
+                Some(&history),
             );
             reply(
                 env,

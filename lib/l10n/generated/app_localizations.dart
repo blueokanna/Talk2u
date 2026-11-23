@@ -260,6 +260,18 @@ abstract class AppLocalizations {
   /// **'You sounded worn out earlier. I can keep you company for a bit. No need to find something to say.'**
   String get companionRest;
 
+  /// No description provided for @companionRestQuiet.
+  ///
+  /// In en, this message translates to:
+  /// **'I remember you saying you were worn out. We can take it slowly today.'**
+  String get companionRestQuiet;
+
+  /// No description provided for @companionCelebrateQuiet.
+  ///
+  /// In en, this message translates to:
+  /// **'I thought about your good news again. Just wanted to tell you I’m happy for you.'**
+  String get companionCelebrateQuiet;
+
   /// No description provided for @companionCelebrate.
   ///
   /// In en, this message translates to:

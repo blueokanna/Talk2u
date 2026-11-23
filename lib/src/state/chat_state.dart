@@ -32,12 +32,15 @@ bool isCompanionOpening(Message message) =>
 class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   ChatState({
     Future<Conversation?> Function(String)? readConversation,
+    Future<List<ConversationSummary>> Function()? listConversations,
     SaveAssistantMessage? saveAssistant,
   }) : _readConversation =
            readConversation ?? ((id) => rust_api.getConversation(id: id)),
+       _listConversations = listConversations ?? rust_api.getConversationList,
        _saveAssistant = saveAssistant ?? rust_api.addAssistantMessageWithModel;
 
   final Future<Conversation?> Function(String) _readConversation;
+  final Future<List<ConversationSummary>> Function() _listConversations;
   final SaveAssistantMessage _saveAssistant;
   Future<bool>? _questionWrite;
   Object? _openingDraft;
@@ -102,6 +105,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   String? _errorMessage;
   String? _lastFailedContent;
   List<ConversationSummary> _conversations = [];
+  int _listRequest = 0;
   StreamSubscription<ChatStreamEvent>? _streamSubscription;
   final StreamController<ChatStreamEvent> _responseEvents =
       StreamController<ChatStreamEvent>.broadcast(sync: true);
@@ -109,6 +113,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   Timer? _retryDoneTimer;
 
   Map<String, String> _conversationCharacterMap = {};
+  Future<void> _mapWrite = Future.value();
   Character? _currentCharacter;
 
   String _selectedModel = 'glm-4.7';
@@ -345,18 +350,26 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _saveConversationCharacterMap() async {
-    try {
-      final path = await _mapFilePath;
-      await File(path).writeAsString(jsonEncode(_conversationCharacterMap));
-    } catch (e) {
-      debugPrint('Failed to save conversation-character map: $e');
-    }
+  Future<void> _saveConversationCharacterMap() {
+    final snapshot = jsonEncode(_conversationCharacterMap);
+    return _mapWrite = _mapWrite.then((_) async {
+      try {
+        final path = await _mapFilePath;
+        final staging = File('$path.tmp');
+        await staging.writeAsString(snapshot, flush: true);
+        await staging.rename(path);
+      } catch (e) {
+        debugPrint('Failed to save conversation-character map: $e');
+      }
+    });
   }
 
   Future<void> refreshConversationList() async {
+    final request = ++_listRequest;
     try {
-      _conversations = await rust_api.getConversationList();
+      final conversations = await _listConversations();
+      if (_disposed || request != _listRequest) return;
+      _conversations = conversations;
       notifyListeners();
     } catch (e) {
       debugPrint('Failed to load conversations: $e');
@@ -996,10 +1009,12 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     final draft = _openingDraft = Object();
     final selection = _selectionToken;
     final provider = selectedProvider;
+    final lastMessage = _messages.lastOrNull?.id;
     bool current() =>
         identical(_openingDraft, draft) &&
         selection == _selectionToken &&
         identical(selectedProvider, provider) &&
+        _messages.lastOrNull?.id == lastMessage &&
         canAskCompanionQuestion &&
         stillWelcome();
     var line = fallback;
@@ -1161,6 +1176,8 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
         _currentCharacter?.id ?? 'default',
         conversationId,
         content,
+        persona:
+            '${_currentCharacter?.setting ?? ''} ${_currentCharacter?.description ?? ''}',
       ),
     );
     startStreaming();
@@ -1417,6 +1434,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> stopGeneration() async {
+    cancelOpeningDraft();
     _selectionToken++;
     if (!_isStreaming) return;
     final streamToken = _streamToken;

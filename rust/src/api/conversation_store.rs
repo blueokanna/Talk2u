@@ -308,16 +308,15 @@ impl ConversationStore {
         })
     }
 
-    #[cfg(any(test, target_os = "android"))]
     pub(crate) fn deliver_contact(
         &self,
         id: &str,
         message: Message,
-        expected: &[Message],
+        expected: Option<&[Message]>,
     ) -> Result<bool, ChatError> {
         let _guard = lock_conversations();
         let mut conv = self.read_conversation(id)?;
-        if conv.messages != expected
+        if expected.is_some_and(|messages| conv.messages != messages)
             || conv.messages.iter().any(|item| item.id == message.id)
             || conv
                 .messages
@@ -605,21 +604,22 @@ mod tests {
         contact.model = "companion".into();
         assert!(
             store
-                .deliver_contact(&conv.id, contact.clone(), &snapshot.messages)
+                .deliver_contact(&conv.id, contact.clone(), Some(&snapshot.messages))
                 .unwrap()
         );
         assert!(
             !store
-                .deliver_contact(&conv.id, contact.clone(), &snapshot.messages)
+                .deliver_contact(&conv.id, contact.clone(), Some(&snapshot.messages))
                 .unwrap()
         );
         contact.id = uuid::Uuid::new_v4().to_string();
         let current = store.load_conversation(&conv.id).unwrap();
         assert!(
             !store
-                .deliver_contact(&conv.id, contact, &current.messages)
+                .deliver_contact(&conv.id, contact.clone(), Some(&current.messages))
                 .unwrap()
         );
+        assert!(!store.deliver_contact(&conv.id, contact, None).unwrap());
         assert!(
             store
                 .commit_reply(&snapshot, message(MessageRole::Assistant, "hi"))

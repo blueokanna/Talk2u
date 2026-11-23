@@ -40,6 +40,34 @@ void main() {
 
   group('asynchronous turn ownership', () {
     test(
+      'an earlier empty history cannot replace a newer saved chat',
+      () async {
+        final reads = <Completer<List<ConversationSummary>>>[];
+        state.dispose();
+        state = ChatState(
+          listConversations: () {
+            final read = Completer<List<ConversationSummary>>();
+            reads.add(read);
+            return read.future;
+          },
+        );
+        final earlier = state.refreshConversationList();
+        final later = state.refreshConversationList();
+        const saved = ConversationSummary(
+          id: 'one',
+          title: 'Saved',
+          lastMessagePreview: 'Hello',
+          model: 'test',
+          updatedAt: 1,
+        );
+        reads.last.complete([saved]);
+        await later;
+        reads.first.complete([]);
+        await earlier;
+        expect(state.conversations, [saved]);
+      },
+    );
+    test(
       'an opening survives reload, can be answered, and never crosses chats',
       () async {
         final write = Completer<bool>();

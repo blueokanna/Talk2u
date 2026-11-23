@@ -204,7 +204,11 @@ class _ChatPageState extends State<ChatPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _foreground = true;
+    if (state == AppLifecycleState.resumed) {
+      final returning = !_foreground;
+      _foreground = true;
+      if (returning && _chatState != null) _scheduleGreeting(_chatState!);
+    }
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       _foreground = false;
@@ -294,7 +298,10 @@ class _ChatPageState extends State<ChatPage>
         : '${card.setting} ${card.description} ${card.tags.join(' ')}';
   }
 
-  Future<String?> _openingQuestion({bool smile = false}) async {
+  Future<String?> _openingQuestion({
+    bool smile = false,
+    CallSession? call,
+  }) async {
     final chat = _chatState;
     if (chat == null || !chat.canAskCompanionQuestion) return null;
     final strings = AppLocalizations.of(context);
@@ -323,6 +330,7 @@ class _ChatPageState extends State<ChatPage>
           _foreground &&
           _route?.isCurrent != false &&
           token == _interaction &&
+          (call == null || call.canSpeakOpening) &&
           !_composing,
     );
   }
@@ -408,24 +416,37 @@ class _ChatPageState extends State<ChatPage>
         });
         await _openContact();
       }
-      if (!mounted || token != _interaction || chat.conversations.isNotEmpty) {
+      if (mounted && token == _interaction) _scheduleGreeting(chat);
+    });
+  }
+
+  void _scheduleGreeting(ChatState chat) {
+    _firstGreeting?.cancel();
+    final last = chat.messages.lastOrNull;
+    if (last == null
+        ? chat.conversations.isNotEmpty
+        : DateTime.now().millisecondsSinceEpoch - last.timestamp <
+              const Duration(minutes: 30).inMilliseconds) {
+      return;
+    }
+    final conversation = chat.currentConversationId;
+    _firstGreeting = Timer(const Duration(seconds: 8), () {
+      final speech = OfflineSpeechService.instance;
+      if (!_foreground ||
+          _route?.isCurrent == false ||
+          chat.currentConversationId != conversation ||
+          chat.messages.lastOrNull?.id != last?.id ||
+          !chat.canAskCompanionQuestion ||
+          _caption.value.isNotEmpty ||
+          _performing ||
+          _callSession?.active == true ||
+          speech.listening ||
+          speech.speaking ||
+          speech.generating ||
+          _composing) {
         return;
       }
-      _firstGreeting = Timer(const Duration(seconds: 8), () {
-        final speech = OfflineSpeechService.instance;
-        if (!_foreground ||
-            _route?.isCurrent == false ||
-            chat.currentConversationId != null ||
-            _caption.value.isNotEmpty ||
-            _callSession?.active == true ||
-            speech.listening ||
-            speech.speaking ||
-            speech.generating ||
-            _composing) {
-          return;
-        }
-        unawaited(_askAndReact('greeting'));
-      });
+      unawaited(_askAndReact('greeting'));
     });
   }
 
@@ -588,6 +609,7 @@ class _ChatPageState extends State<ChatPage>
         unawaited(_callSession?.stop());
         unawaited(_camera.stop());
       }
+      if (chatState.messages.isNotEmpty) _scheduleGreeting(chatState);
     }
 
     if (chatState.isStreaming != _lastStreamingState) {
@@ -970,11 +992,6 @@ class _ChatPageState extends State<ChatPage>
       if (speech.listening) await speech.stopListening();
       await _chatState?.stopGeneration();
       if (!mounted || token != _interaction) return;
-      final question = await _openingQuestion();
-      if (!mounted || token != _interaction) return;
-      if (question != null) {
-        _showCaption(question, duration: const Duration(seconds: 12));
-      }
       if (Platform.isAndroid &&
           !await SherpaSpeechService.instance.requestMicrophonePermission()) {
         throw StateError(strings.micPermissionDenied);
@@ -989,11 +1006,19 @@ class _ChatPageState extends State<ChatPage>
         return;
       }
       await session.start(
-        openingLine: question,
         voiceInterruptions: _uiPreferences?.voiceInterruptions ?? false,
       );
       if (session.phase == CallPhase.halted) {
         throw StateError(session.lastError ?? 'call session failed');
+      }
+      if (!mounted || token != _interaction || !session.canSpeakOpening) return;
+      final line = await _openingQuestion(call: session);
+      if (line != null &&
+          mounted &&
+          token == _interaction &&
+          session.canSpeakOpening) {
+        _showCaption(line, duration: const Duration(seconds: 12));
+        await session.speakOpening(line);
       }
     } catch (error) {
       if (!session.active) _endBackgroundAudio(call: true);

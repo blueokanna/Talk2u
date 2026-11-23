@@ -100,6 +100,14 @@ class AppLocalizationsEn extends AppLocalizations {
       'You sounded worn out earlier. I can keep you company for a bit. No need to find something to say.';
 
   @override
+  String get companionRestQuiet =>
+      'I remember you saying you were worn out. We can take it slowly today.';
+
+  @override
+  String get companionCelebrateQuiet =>
+      'I thought about your good news again. Just wanted to tell you I’m happy for you.';
+
+  @override
   String get companionCelebrate =>
       'I keep coming back to that ‘I did it’ feeling. I’m glad you told me.';
 

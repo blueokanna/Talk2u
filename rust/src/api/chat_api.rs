@@ -392,9 +392,13 @@ pub fn add_assistant_message_with_model(
         timestamp: crate::api::clock::now_millis(),
         message_type: MessageType::Say,
     };
-    get_conversation_store()
-        .add_message(&conversation_id, msg)
-        .is_ok()
+    let store = get_conversation_store();
+    if msg.model == "companion" {
+        return store
+            .deliver_contact(&conversation_id, msg, None)
+            .unwrap_or(false);
+    }
+    store.add_message(&conversation_id, msg).is_ok()
 }
 
 pub fn set_api_key(api_key: String) -> Result<(), String> {
@@ -499,7 +503,7 @@ pub fn companion_prompt(
         context = saved.content.clone();
     }
     context = context.chars().take(1400).collect();
-    context.push_str("\n这是你主动发起的一次简短联系。用角色本来的口吻说一两句可以直接发给对方的话。顺着最近真实发生的一件事，有值得惦记的细节才提。别假设事情的结果。对方累了就给一点余地，高兴时可以一起乐；可以说自己的感受，不必每次都问问题。避开已经问过或聊完的事。用最近对话的语言；初次见面时用 ");
+    context.push_str("\n你现在要给对方发一条私聊。选最近一句值得惦记的话，写出你此刻的一点感受。对方在等结果时别猜结果，已经有结果就接住新消息。初次见面就从自己的喜好开口。只写聊天框里自然会打的一两句短话；中文通常十到四十字。允许留白，不必用提问收尾。角色的个性体现在选词和态度上；不要写动作旁白、比喻，或捏造往事、共同经历和对方没提过的细节。避开刚问过的问题或对方想放下的话题。用最近对话的语言；初次见面时用 ");
     context.push_str(&language);
     if let (Some(id), Some(user)) = (conversation_id, query) {
         for item in search_memories(id, user.content.chars().take(300).collect(), 2) {
@@ -531,7 +535,7 @@ pub fn companion_prompt(
     }
     prompt.push(message(
         MessageRole::User,
-        format!("[主动联系的时机] {occasion}\n只输出这条消息。"),
+        format!("[主动联系的时机] {occasion}\n像手机私聊一样直接说。比如朋友说熬夜改完稿，可以说‘终于交啦！昨晚那一遍没白改。’照你自己的性格说这次的事。只发短消息正文，不加星号、括号或动作。"),
     ));
     prompt
 }

@@ -27,6 +27,8 @@
   "appTitle": "Talk2U",
   "companionArrival": "Hey, there you are.",
   "companionRest": "You sounded worn out earlier. I can keep you company for a bit. No need to find something to say.",
+  "companionRestQuiet": "I remember you saying you were worn out. We can take it slowly today.",
+  "companionCelebrateQuiet": "I thought about your good news again. Just wanted to tell you I’m happy for you.",
   "companionCelebrate": "I keep coming back to that ‘I did it’ feeling. I’m glad you told me.",
   "companionAskMusic": "I get songs stuck in my head for days. Which one has been following you around lately?",
   "companionAskQuiet": "I’m glad you’re here. What little thing would you like to tell me about today?",

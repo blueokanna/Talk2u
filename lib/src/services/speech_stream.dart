@@ -23,6 +23,9 @@ class SpeechStreamSegmenter {
 
   final List<int> _pending = <int>[];
   final _MarkdownFenceGate _fences = _MarkdownFenceGate();
+  int _start = 0;
+  int _scanned = 0;
+  int _bracketDepth = 0;
 
   bool get hasPending => _pending.isNotEmpty || _fences.hasPending;
 
@@ -43,7 +46,7 @@ class SpeechStreamSegmenter {
     while (true) {
       final end = _findSentenceEnd();
       if (end <= 0) break;
-      final raw = _take(end);
+      final raw = _take(end - _start);
       _appendSpeakable(raw, result);
     }
     return result;
@@ -58,7 +61,7 @@ class SpeechStreamSegmenter {
     if (_pending.isEmpty) return null;
     var lastClause = -1;
     var depth = 0;
-    for (var index = 0; index < _pending.length; index++) {
+    for (var index = _start; index < _pending.length; index++) {
       final rune = _pending[index];
       if (_opensBracket(rune)) {
         depth++;
@@ -71,13 +74,13 @@ class SpeechStreamSegmenter {
     if (lastClause < 0) {
       // No punctuation at all. Do not let a pathological reply grow the
       // segmenter without bound; release a bounded window and keep going.
-      if (_pending.length < 96) return null;
+      if (_pending.length - _start < 96) return null;
       final raw = _take(80);
       final result = <String>[];
       _appendSpeakable(raw, result);
       return result.isEmpty ? null : result.join(' ');
     }
-    final raw = _take(lastClause + 1);
+    final raw = _take(lastClause + 1 - _start);
     final result = <String>[];
     _appendSpeakable(raw, result);
     return result.isEmpty ? null : result.join(' ');
@@ -95,7 +98,7 @@ class SpeechStreamSegmenter {
       }
       // No punctuation at all: release a bounded window rather than losing the
       // tail. The synthesis loop further splits this by `splitMossText`.
-      final raw = _take(math.min(_pending.length, 64));
+      final raw = _take(math.min(_pending.length - _start, 64));
       _appendSpeakable(raw, result);
     }
     if (result.isNotEmpty && !_endsWithTerminalPunctuation(result.last)) {
@@ -105,16 +108,13 @@ class SpeechStreamSegmenter {
   }
 
   static bool _endsWithTerminalPunctuation(String text) {
-    final runes = text.runes.toList(growable: false);
-    var last = runes.length - 1;
-    while (last >= 0 &&
-        (_isClosingQuote(runes[last]) ||
-            runes[last] == 0x20 ||
-            runes[last] == 0x09)) {
-      last--;
-    }
-    if (last < 0) return false;
-    final rune = runes[last];
+    // All recognized punctuation and trailing characters are in the BMP.
+    var last = text.length;
+    int rune;
+    do {
+      if (last == 0) return false;
+      rune = text.codeUnitAt(--last);
+    } while (_isClosingQuote(rune) || rune == 0x20 || rune == 0x09);
     return rune == 0x3002 || // 。
         rune == 0xFF01 || // ！
         rune == 0xFF1F || // ？
@@ -129,9 +129,16 @@ class SpeechStreamSegmenter {
   }
 
   String _take(int length) {
-    final safeLength = length.clamp(0, _pending.length);
-    final raw = String.fromCharCodes(_pending.take(safeLength));
-    _pending.removeRange(0, safeLength);
+    final end = _start + length;
+    final raw = String.fromCharCodes(_pending, _start, end);
+    _start = end;
+    // Move the suffix only when at least as many runes have been consumed.
+    if (_start >= _pending.length - _start) {
+      _pending.removeRange(0, _start);
+      _start = 0;
+    }
+    _scanned = _start;
+    _bracketDepth = 0;
     return raw;
   }
 
@@ -156,25 +163,26 @@ class SpeechStreamSegmenter {
   /// a CJK extension-B glyph in half.
   int _findSentenceEnd() {
     final runes = _pending;
-    var depth = 0;
-    for (var index = 0; index < runes.length; index++) {
+    // A model may deliver just one rune per delta. Resume at the first
+    // unexamined rune with the nesting depth left by the previous delta.
+    for (var index = _scanned; index < runes.length; index++) {
       final rune = runes[index];
       if (_opensBracket(rune)) {
-        depth++;
+        _bracketDepth++;
         continue;
       }
       if (_closesBracket(rune)) {
-        if (depth > 0) depth--;
+        if (_bracketDepth > 0) _bracketDepth--;
         continue;
       }
-      if (depth > 0) continue;
+      if (_bracketDepth > 0) continue;
       if (rune == 0x0A) {
-        if (index >= minimumSentenceRunes) {
+        if (index - _start >= minimumSentenceRunes) {
           return _includeTrailing(runes, index + 1);
         }
         continue;
       }
-      if (_isStrongBreak(rune) && index >= minimumSentenceRunes) {
+      if (_isStrongBreak(rune) && index - _start >= minimumSentenceRunes) {
         var end = index + 1;
         // `...` / `……` is one prosodic break, not three sentences.
         while (end < runes.length &&
@@ -187,6 +195,7 @@ class SpeechStreamSegmenter {
         return _includeTrailing(runes, index + 1);
       }
     }
+    _scanned = runes.length;
     return -1;
   }
 
@@ -202,12 +211,12 @@ class SpeechStreamSegmenter {
     }
     // Do not split a URL or an e-mail address at its dot.
     var start = index;
-    while (start > 0) {
+    while (start > _start) {
       final unit = runes[start - 1];
       if (unit == 0x20 || unit == 0x09 || unit == 0x0A || unit == 0x0D) break;
       start--;
     }
-    final token = String.fromCharCodes(runes.sublist(start, index));
+    final token = String.fromCharCodes(runes, start, index);
     if (token.contains('://') ||
         token.startsWith('www.') ||
         token.contains('@') ||

@@ -117,6 +117,7 @@ class MainActivity : FlutterActivity() {
                                 "settings" -> contacts.settings(id)
                                 "forgetCharacter" -> { contacts.forgetCharacter(id); null }
                                 "configure" -> { contacts.configure(call); null }
+                                "context" -> { contacts.rememberFeeling(id, call.argument<String>("conversation")!!, call.argument<String>("line")); null }
                                 "observe" -> { contacts.observe(id, call.argument<String>("conversation")!!, call.argument<String>("topic")!!, call.argument<Boolean>("resolved") == true); null }
                                 "forget" -> { contacts.forget(call.argument<String>("conversation")!!); null }
                                 else -> error("Unknown companion contact operation")

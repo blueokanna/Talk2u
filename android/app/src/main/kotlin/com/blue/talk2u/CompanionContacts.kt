@@ -77,6 +77,9 @@ internal class CompanionContacts(private val context: Context) {
         val id = requireNotNull(call.argument<String>("id"))
         val config = JSONObject(call.arguments as Map<*, *>)
         require(config.getString("timing") in listOf("morning", "evening", "both"))
+        if (!config.optBoolean("enabled") || config.optString("conversation") != card(id).optString("conversation")) {
+            store.edit().remove("feeling:$id").apply()
+        }
         check(store.edit().putString("card:$id", config.toString()).commit())
         for (topic in topics) {
             if (!config.optBoolean("enabled") || topic in listOf("morning", "evening")) cancel(id, topic)
@@ -98,6 +101,15 @@ internal class CompanionContacts(private val context: Context) {
         }
     }
 
+    fun rememberFeeling(id: String, conversation: String, line: String?) {
+        val config = card(id)
+        if (!config.optBoolean("enabled") || config.optString("conversation") != conversation) return
+        val key = "feeling:$id"
+        if (line.isNullOrBlank()) store.edit().remove(key).apply()
+        else store.edit().putString(key, JSONObject().put("conversation", conversation).put("line", line)
+            .put("at", System.currentTimeMillis()).toString()).apply()
+    }
+
     private fun cancel(id: String, topic: String) {
         manager.cancel(alarm(id, topic))
         store.edit().remove(eventKey(id, topic)).apply()
@@ -113,7 +125,7 @@ internal class CompanionContacts(private val context: Context) {
                 val saved = store.getString(eventKey(id, topic), null) ?: continue
                 if (remove || JSONObject(saved).optString("conversation") == conversation) cancel(id, topic)
             }
-            if (remove) store.edit().remove(key).apply()
+            if (remove) store.edit().remove(key).remove("feeling:$id").apply()
         }
     }
 
@@ -122,7 +134,7 @@ internal class CompanionContacts(private val context: Context) {
             cancel(id, topic)
             notifications.cancel(id, topic.hashCode())
         }
-        store.edit().remove("card:$id").apply()
+        store.edit().remove("card:$id").remove("feeling:$id").apply()
     }
 
     private fun scheduleDaily(id: String, topic: String, config: JSONObject) {
@@ -166,36 +178,53 @@ internal class CompanionContacts(private val context: Context) {
             return
         }
         val conversation = event.getString("conversation")
-        val fallback = config.getString(topic)
+        val daily = topic == "morning" || topic == "evening"
+        val feeling = store.getString("feeling:$id", null)?.let(::JSONObject)?.takeIf {
+            daily && it.optString("conversation") == conversation &&
+                System.currentTimeMillis() - it.optLong("at") in 0L..86400000L
+        }
+        val fallback = feeling?.getString("line") ?: config.getString(topic)
         val saved = OnDeviceAiNative.deliverContact(config.getString("directory"), conversation,
             event.getString("uuid"), fallback, topic, config.optString("persona"),
             config.optString("language", java.util.Locale.getDefault().language))?.let(::JSONObject)
         if (saved == null || !saved.optBoolean("ok")) {
             val attempts = event.optInt("attempts") + 1
-            if (attempts > 3) { cancel(id, topic); return }
+            if (attempts > 3) {
+                if (daily) scheduleDaily(id, topic, config) else cancel(id, topic)
+                return
+            }
             val retry = System.currentTimeMillis() + attempts * 900000L
             check(store.edit().putString(eventKey(id, topic), event.put("attempts", attempts).put("when", retry).toString()).commit())
             manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, retry, alarm(id, topic))
             return
         }
-        if (topic in listOf("morning", "evening")) scheduleDaily(id, topic, config) else cancel(id, topic)
-        if (!saved.optBoolean("delivered")) return
-        val text = saved.getString("text")
-        onDelivery?.invoke(conversation)
+        if (saved.optBoolean("delivered")) {
+            postNotification(id, topic, conversation, config, saved)
+        }
+        if (feeling != null) store.edit().remove("feeling:$id").apply()
+        if (daily) scheduleDaily(id, topic, config) else cancel(id, topic)
+        if (saved.optBoolean("delivered")) onDelivery?.invoke(conversation)
+    }
+
+    private fun postNotification(id: String, topic: String, conversation: String, config: JSONObject, saved: JSONObject) {
+        if (!notifications.areNotificationsEnabled()) return
         val channel = "companion.messages"
         notifications.createNotificationChannel(NotificationChannel(channel, "Talk2U", NotificationManager.IMPORTANCE_DEFAULT))
         fun open(action: String): PendingIntent {
             val data = Uri.Builder().scheme("talk2u-contact").authority(action).appendPath(conversation).build()
-            val token = store.getString("open:$conversation", null) ?: UUID.randomUUID().toString().also { store.edit().putString("open:$conversation", it).apply() }
+            val token = store.getString("open:$conversation", null) ?: UUID.randomUUID().toString().also {
+                check(store.edit().putString("open:$conversation", it).commit())
+            }
             val intent = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(data).putExtra("token", token)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             return PendingIntent.getActivity(context, 0, intent, flags)
         }
         val builder = Notification.Builder(context, channel).setSmallIcon(android.R.drawable.sym_action_chat)
-            .setContentTitle(config.getString("name")).setContentText(text).setContentIntent(open("chat"))
+            .setContentTitle(config.getString("name")).setContentText(saved.getString("text")).setContentIntent(open("chat"))
+            .setOnlyAlertOnce(saved.optBoolean("recovered"))
             .setVisibility(Notification.VISIBILITY_PRIVATE).setAutoCancel(true)
         if (config.optBoolean("calls")) builder.addAction(Notification.Action.Builder(null, config.getString("callLabel"), open("call")).build())
-        if (notifications.areNotificationsEnabled()) notifications.notify(id, topic.hashCode(), builder.build())
+        notifications.notify(id, topic.hashCode(), builder.build())
     }
 }
 

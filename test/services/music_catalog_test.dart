@@ -46,6 +46,92 @@ class _PreviewPlayer extends Fake implements AudioPlayer {
 
 void main() {
   test(
+    'a failed signed URL refreshes once and replays the same track',
+    () async {
+      final endpoint = Uri.https('example.com', '/track');
+      final track = CatalogTrack(
+        17,
+        'One',
+        'Artist',
+        endpoint,
+        endpoint,
+        gdSource: 'netease',
+      );
+      var resolves = 0;
+      final catalog = MusicCatalog(
+        fetch: (request) async {
+          expect(request.queryParameters['id'], '17');
+          return {'url': 'https://m1.music.126.net/${++resolves}.mp3'};
+        },
+      );
+      final heard = <SongSelection>[];
+      await playCatalogSelection(
+        (song: track, queue: [track]),
+        replay: true,
+        catalog: catalog,
+        current: () => true,
+        play: (_, url, started) async {
+          if (url.path == '/1.mp3') throw const FormatException('Expired URL');
+          started();
+        },
+        started: heard.add,
+      );
+      expect(resolves, 2);
+      expect(heard.single.song, same(track));
+      expect(heard.single.queue, [track]);
+    },
+  );
+  test(
+    'an unavailable duet falls back to audio by the requested artist and acknowledges only the playable track',
+    () async {
+      final catalog = MusicCatalog(
+        fetch: (uri) async {
+          if (uri.host == 'itunes.apple.com') {
+            expect(uri.queryParameters['term'], 'The Weeknd');
+            return {
+              'results': [
+                row(2, 'Guest', 'Wrong Artist'),
+                row(3, 'The Weeknd', 'After Hours'),
+              ],
+            };
+          }
+          if (uri.queryParameters['types'] == 'url') {
+            return {'url': 'https://m1.music.126.net/test.mp3'};
+          }
+          return [
+            {
+              'source': 'netease',
+              'id': '1',
+              'artist': ['Guest', 'The Weeknd'],
+              'name': 'Duet',
+            },
+          ];
+        },
+      );
+      final first = await selectSong(
+        performanceRequest('给我播放一首The weekend歌曲')!,
+        book: Songbook(),
+        library: RecordingLibrary(supported: true),
+        catalog: catalog,
+      );
+      final attempts = <int>[], heard = <int>[];
+      await playCatalogSelection(
+        first!,
+        replay: false,
+        catalog: catalog,
+        current: () => true,
+        play: (track, url, started) async {
+          attempts.add(track.id);
+          if (track.id == 1) throw const FormatException('Unplayable audio');
+          started();
+        },
+        started: (playing) => heard.add((playing.song as CatalogTrack).id),
+      );
+      expect(attempts, [1, 3]);
+      expect(heard, [3]);
+    },
+  );
+  test(
     'artist requests use GD mirrors and refresh the signed URL for replay',
     () async {
       final hosts = <String>[];

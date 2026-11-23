@@ -15,7 +15,8 @@ class Live2dModelImporter {
   static const _maximumArchiveBytes = 512 * 1024 * 1024;
   static const _maximumEntries = 8192;
 
-  static Future<void> setWallpaper(String path) => _channel.invokeMethod('wallpaper', {'path': path});
+  static Future<void> setWallpaper(String path) =>
+      _channel.invokeMethod('wallpaper', {'path': path});
 
   static Future<String> importArchive(String archivePath) async {
     final models = await importArchiveModels(archivePath);

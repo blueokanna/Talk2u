@@ -19,10 +19,16 @@ class CompanionPerformance {
 }
 
 const sungVowel = '啦。';
-final mentionsFatigue = RegExp(r'累坏了|好累|很累|精疲力尽|撑不住|\bexhausted\b', caseSensitive: false);
-final sharesSuccess = RegExp(r'我(?:终于)?(?:考过了|通过了|做到了|成功了)|\bI (?:finally )?(?:passed|did it)\b', caseSensitive: false);
+final mentionsFatigue = RegExp(
+  r'累坏了|好累|很累|精疲力尽|撑不住|\bexhausted\b',
+  caseSensitive: false,
+);
+final sharesSuccess = RegExp(
+  r'我(?:终于)?(?:考过了|通过了|做到了|成功了)|\bI (?:finally )?(?:passed|did it)\b',
+  caseSensitive: false,
+);
 final gentlePersona = RegExp(
-  '温柔|内向|文静|害羞|gentle|reserved|shy',
+  '温柔|内向|文静|安静|沉静|害羞|gentle|reserved|quiet|shy',
   caseSensitive: false,
 );
 const _prefix =

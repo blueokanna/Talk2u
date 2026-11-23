@@ -10,6 +10,18 @@ void main() {
     () {
       final strings = AppLocalizationsZh();
       expect(
+        companionOpening(strings, lastUserLine: '我今天好累'),
+        strings.companionRest,
+      );
+      expect(
+        companionOpening(strings, lastUserLine: '我今天好累', persona: '说话安静'),
+        strings.companionRestQuiet,
+      );
+      expect(
+        companionOpening(strings, lastUserLine: '我终于做到了！', persona: '说话安静'),
+        strings.companionCelebrateQuiet,
+      );
+      expect(
         companionOpening(strings, song: 'That Girl'),
         strings.companionAskSong('That Girl'),
       );

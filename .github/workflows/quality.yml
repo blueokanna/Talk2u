@@ -76,6 +76,11 @@ jobs:
           exit "$status"
       - name: Tests
         run: flutter test --no-pub
+      - name: Android ARM64 Dart release AOT
+        run: >-
+          flutter assemble --output=build/quality-aot
+          -dTargetPlatform=android-arm64 -dBuildMode=release
+          android_aot_bundle_release_android-arm64
       - name: Desktop avatar frame gate
         run: node --test --test-isolation=none test/rendering/avatar_frame_gate_test.cjs
       - name: Native host tooling tests

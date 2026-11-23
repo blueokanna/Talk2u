@@ -31,13 +31,15 @@ Device automation on Android 17 played an 18.72-second MOSS rendition of “Twin
 | Process RSS during dance / camera observation | 633 / 694 MiB |
 | MOSS cached startup / process RSS during playback | 5.91 s / 906 MiB |
 
-After installing the arm64 release over the existing app on the same phone, three consecutive `dumpsys meminfo` samples on the chat screen gave 529.6–536.1 MiB PSS and 680.6–688.9 MiB RSS. PSS apportions shared pages across processes. RSS counts all resident pages mapped by the process. Peak memory during inference requires a separate measurement.
+After installing the 1.0.1 arm64 release over the existing app on the same phone, three consecutive `dumpsys meminfo` samples on the chat screen gave 514.8–521.1 MiB PSS and 670.8–679.7 MiB RSS. PSS apportions shared pages across processes. RSS counts all resident pages mapped by the process. Peak memory during inference requires a separate measurement.
 
 Both avatars passed mesh hit tests for seven regions including hands, legs and feet. Both rendered in the system wallpaper preview, and DeepSeek resumed animation after the screen woke. The tests captured frames from the physical microphone. Live spoken song requests, natural human interruptions, perceived audio quality and sustained power consumption still need hands-on testing.
 
 The separate test app scheduled the two-hour meeting follow-up and received a notification with a shortened wait. Tapping an existing notification cold-started the app and displayed the follow-up in its original chat. With the test process set to 23:00–23:59 local time, quiet hours preserved the reminder UUID, moved it to 08:00 the next morning and suppressed the overnight notification. Actual 08:00 delivery is unverified.
 
 Cold-process delivery missed its deadline on the PLK110. Android reported a recovery job execution failure in one run. In another, a reminder due in 30 seconds was still pending after 290 seconds with the process closed. Reopening the app posted the notification and saved one follow-up in the original chat. Its event UUID appeared exactly once on disk.
+
+The separate 1.0.1 test app also exercised an interruption after the chat message was saved and before its notification was posted. Retrying the same event on the PLK110 produced one notification with the saved text. The original conversation file contained exactly one copy of the event UUID.
 
 On Windows, the settings page discovered a running model via `/v1/models` and saved it as the selected provider. With SmolLM2-135M-Instruct Q4_K_M, a 4096-token context and a single slot, llama.cpp offloaded 31/31 layers to the RTX A4000 Laptop GPU. Its model, KV and compute buffers used 98.93, 90.00 and 17.51 MiB respectively. One 26-token decode took 55.07 ms. A 4B model requires its own measurements.
 

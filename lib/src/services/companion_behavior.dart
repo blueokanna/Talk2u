@@ -83,6 +83,21 @@ class CompanionAttention {
 
 typedef CompanionReaction = ({String cue, String line});
 
+String? companionFeeling(
+  AppLocalizations strings,
+  String recent,
+  String? persona,
+) {
+  final quiet = gentlePersona.hasMatch(persona ?? '');
+  if (mentionsFatigue.hasMatch(recent)) {
+    return quiet ? strings.companionRestQuiet : strings.companionRest;
+  }
+  if (sharesSuccess.hasMatch(recent)) {
+    return quiet ? strings.companionCelebrateQuiet : strings.companionCelebrate;
+  }
+  return null;
+}
+
 String companionOpening(
   AppLocalizations strings, {
   String? persona,
@@ -93,18 +108,18 @@ String companionOpening(
   String? greeting,
 }) {
   final recent = lastUserLine ?? '';
-  final topic = switch ((song, smile, persona)) {
-    _ when mentionsFatigue.hasMatch(recent) => strings.companionRest,
-    _ when sharesSuccess.hasMatch(recent) => strings.companionCelebrate,
-    (final title?, _, _) => strings.companionAskSong(title),
-    (_, true, _) => strings.companionAskSmile,
-    _ when recent.isEmpty && greeting?.trim().isNotEmpty == true =>
-      greeting!.trim(),
-    (_, _, null) => strings.companionAskMusic,
-    (_, _, final card?) when gentlePersona.hasMatch(card) =>
-      strings.companionAskQuiet,
-    _ => strings.companionAskDay,
-  };
+  final topic =
+      companionFeeling(strings, recent, persona) ??
+      switch ((song, smile, persona)) {
+        (final title?, _, _) => strings.companionAskSong(title),
+        (_, true, _) => strings.companionAskSmile,
+        _ when recent.isEmpty && greeting?.trim().isNotEmpty == true =>
+          greeting!.trim(),
+        (_, _, null) => strings.companionAskMusic,
+        (_, _, final card?) when gentlePersona.hasMatch(card) =>
+          strings.companionAskQuiet,
+        _ => strings.companionAskDay,
+      };
   if (topic != previous) return topic;
   return topic == strings.companionAskDay
       ? strings.companionAskQuiet

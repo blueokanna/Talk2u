@@ -134,7 +134,11 @@ class MusicCatalog {
             page,
             page,
             gdSource: 'netease',
-            requestedArtist: artist.isNotEmpty ? artist : includes(title) ? title : null,
+            requestedArtist: artist.isNotEmpty
+                ? artist
+                : includes(title)
+                ? title
+                : null,
           );
         }
         if (tracks.isNotEmpty) return tracks.values.toList();
@@ -145,7 +149,10 @@ class MusicCatalog {
     return searchPreviews(query);
   }
 
-  Future<List<CatalogTrack>> searchPreviews(String query) async {
+  Future<List<CatalogTrack>> searchPreviews(
+    String query, {
+    bool literalTitleFallback = true,
+  }) async {
     final request = recordingQuery(query);
     final artist = artistKey(request.artist) == 'theweeknd'
         ? 'The Weeknd'
@@ -181,7 +188,7 @@ class MusicCatalog {
       return select(await lookup('That Girl $artist'.trim()), 'thatgirl');
     }
     // A title/artist separator can also be part of the song's actual name.
-    if (artist.isNotEmpty && title.isNotEmpty) {
+    if (literalTitleFallback && artist.isNotEmpty && title.isNotEmpty) {
       return (await lookup(
         query,
       )).where((t) => songNameKey(t.name) == songNameKey(query)).toList();

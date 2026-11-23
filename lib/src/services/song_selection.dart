@@ -55,10 +55,7 @@ Future<SongSelection?> selectSong(
   final local = library.matching(query);
   if (local.isNotEmpty) {
     if (rotate(local.first.artist)) {
-      return shuffled(
-        local,
-        (t) => last is RecordedTrack && t.id == last.id,
-      );
+      return shuffled(local, (t) => last is RecordedTrack && t.id == last.id);
     }
     return (song: local.first, queue: const <SongEntry>[]);
   }
@@ -70,12 +67,12 @@ Future<SongSelection?> selectSong(
       ? await catalog.popular()
       : await catalog.search(query);
   if (queue.isEmpty) return null;
-  if (rotate(queue.first.artist)) {
+  if (rotate(queue.first.requestedArtist ?? queue.first.artist)) {
     return shuffled(
       queue,
       (t) =>
           last is CatalogTrack &&
-           t.id == last.id &&
+          t.id == last.id &&
           t.gdSource == last.gdSource,
     );
   }
@@ -103,20 +100,27 @@ Future<void> playCatalogSelection(
   Future<bool> attempt(CatalogTrack track, List<CatalogTrack> tracks) async {
     if (!current()) return true;
     var playing = false;
-    try {
-      final url = await catalog.playbackUrl(track);
-      if (!current()) return true;
-      await play(track, url, () {
-        if (!current()) return;
-        playing = true;
-        started((song: track, queue: tracks));
-      });
-      return playing || !current();
-    } on Exception catch (error) {
-      if (playing) rethrow;
-      failure = error;
-      return false;
+    Uri? attemptedUrl;
+    for (var attempt = 0; attempt < 2 && current(); attempt++) {
+      try {
+        final url = await catalog.playbackUrl(track);
+        if (!current()) return true;
+        if (url == attemptedUrl) break;
+        attemptedUrl = url;
+        await play(track, url, () {
+          if (!current()) return;
+          playing = true;
+          started((song: track, queue: tracks));
+        });
+        return playing || !current();
+      } on Exception catch (error) {
+        if (playing) rethrow;
+        failure = error;
+        // Only a GD audio URL that reached the player can need refreshing.
+        if (attemptedUrl == null || track.gdSource == null) break;
+      }
     }
+    return !current();
   }
 
   for (final track in candidates.take(3)) {
@@ -128,9 +132,14 @@ Future<void> playCatalogSelection(
     final artist = first.requestedArtist ?? first.artist.split(' / ').first;
     final previews = await catalog.searchPreviews(
       anyByArtist ? 'music by $artist' : '${first.name} by $artist',
+      literalTitleFallback: false,
     );
     for (final track in previews.take(3)) {
-      if (await attempt(track, anyByArtist ? previews : const [])) return;
+      final nextQueue = anyByArtist
+          ? previews
+          : [...selection.queue.whereType<CatalogTrack>()];
+      if (replay && index >= 0) nextQueue[index] = track;
+      if (await attempt(track, nextQueue)) return;
     }
   }
   if (current()) throw failure ?? const FormatException('No playable track');

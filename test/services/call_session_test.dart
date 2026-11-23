@@ -35,6 +35,7 @@ class _FakePort implements CallSpeechPort, StreamingCallSpeechPort {
   bool enableAecOnStart = false;
   Completer<void>? initialization;
   Completer<void>? captureStart;
+  Completer<void>? captureOpened;
   Completer<void>? captureStop;
   int captureStarts = 0;
   int speakingStops = 0;
@@ -81,6 +82,8 @@ class _FakePort implements CallSpeechPort, StreamingCallSpeechPort {
     await captureStart?.future;
     if (enableAecOnStart) echoCancellationVerified = true;
     listening = true;
+    captureOpened?.complete();
+    captureOpened = null;
   }
 
   @override
@@ -228,16 +231,20 @@ void main() {
       await session.start();
       port.transcriptController.add('Sing Happy Birthday');
       await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(session.canSpeakOpening, isFalse);
+      port.transcriptController.add('我这里希望可以给我播放一首The weekend歌曲');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
       await session.submitTyped('唱《欢乐颂》');
       await session.submitTyped('换一首');
       await session.submitTyped('再唱一遍');
       expect(choices.map((request) => request.title), [
         'Happy Birthday',
+        'The weekend歌曲',
         '欢乐颂',
         null,
         null,
       ]);
-      expect(choices.skip(2), [
+      expect(choices.skip(3), [
         CompanionPerformance.song,
         CompanionPerformance.replay,
       ]);
@@ -416,9 +423,11 @@ void main() {
     build(withAec: false);
     await session.start();
     port.listening = false;
-    await Future<void>.delayed(const Duration(milliseconds: 450));
+    final reopened = port.captureOpened = Completer<void>();
+    await reopened.future.timeout(const Duration(seconds: 4));
     expect(port.listening, isTrue);
     expect(port.captureStarts, 2);
+    await session.stop();
   });
 
   test('late response after interrupt is ignored', () async {

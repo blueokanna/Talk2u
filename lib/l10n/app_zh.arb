@@ -29,6 +29,8 @@
   "companionAskMusic": "我有个小毛病，喜欢的歌总忍不住哼第二遍。你最近单曲循环的是哪首呀？",
   "companionAskQuiet": "你来啦。今天有没有一件小事，想慢慢讲给我听？",
   "companionRest": "刚才听你说累，我就想陪你坐一会儿。咱们可以安静一会儿。",
+  "companionRestQuiet": "你说累了，我记着呢。今天咱们就慢一点。",
+  "companionCelebrateQuiet": "刚又想起你说做到了。挺替你高兴的，这句话想单独跟你说。",
   "companionCelebrate": "想到你说终于做到了，我也跟着乐了一下。谢谢你把这个好消息分给我。",
   "companionAskDay": "要是让你给今天起个名字，你会叫它什么呀？",
   "companionAskSmile": "看得我也有点想笑了。有什么好玩的，分我一点呀？",

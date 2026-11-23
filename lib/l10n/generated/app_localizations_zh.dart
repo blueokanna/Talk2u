@@ -90,6 +90,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get companionRest => '刚才听你说累，我就想陪你坐一会儿。咱们可以安静一会儿。';
 
   @override
+  String get companionRestQuiet => '你说累了，我记着呢。今天咱们就慢一点。';
+
+  @override
+  String get companionCelebrateQuiet => '刚又想起你说做到了。挺替你高兴的，这句话想单独跟你说。';
+
+  @override
   String get companionCelebrate => '想到你说终于做到了，我也跟着乐了一下。谢谢你把这个好消息分给我。';
 
   @override

@@ -127,21 +127,23 @@ impl StreamingHandler {
         on_event: impl Fn(ChatStreamEvent),
         emit_done: bool,
     ) -> Result<StreamOutcome, ChatError> {
-        let body = provider.adapt_request_body(request_body.clone());
-        let body_bytes = serde_json::to_vec(&body).map_err(|error| ChatError::ValidationError {
-            message: format!("请求体无法序列化: {error}"),
-        })?;
-
         let model_name = request_body
             .get("model")
             .and_then(|value| value.as_str())
-            .unwrap_or("unknown");
+            .unwrap_or("unknown")
+            .to_owned();
         let max_tokens = request_body
             .get("max_tokens")
             .and_then(|value| value.as_u64())
             .unwrap_or(0);
 
-        let timeout_config = StreamTimeoutConfig::for_model(model_name);
+        let body_bytes =
+            serde_json::to_vec(&provider.adapt_request_body(request_body)).map_err(|error| {
+                ChatError::ValidationError {
+                    message: format!("请求体无法序列化: {error}"),
+                }
+            })?;
+        let timeout_config = StreamTimeoutConfig::for_model(&model_name);
         let mut stream = crate::api::transport::post_stream(crate::api::transport::StreamRequest {
             desktop_model: provider.id == "desktop-model",
             url: provider.api_url.clone(),
@@ -164,6 +166,7 @@ impl StreamingHandler {
         let mut decoder = super::sse_decoder::SseDecoder::default();
         let mut reply = ReplyBuffer::default();
         let mut raw_response_preview = String::new();
+        let mut preview_chars_left = 500;
         let mut chunk_count: u32 = 0;
 
         let first_chunk_timeout =
@@ -228,9 +231,15 @@ impl StreamingHandler {
                 ChatError::StreamError { message }
             })?;
             for line in lines {
-                if raw_response_preview.len() < 2000 {
-                    raw_response_preview.push_str(&line);
-                    raw_response_preview.push('\n');
+                if preview_chars_left > 0 && reply.is_empty() {
+                    for ch in line
+                        .chars()
+                        .chain(std::iter::once('\n'))
+                        .take(preview_chars_left)
+                    {
+                        raw_response_preview.push(ch);
+                        preview_chars_left -= 1;
+                    }
                 }
                 let Some(event) = reply.absorb(&line) else {
                     continue;
@@ -280,10 +289,7 @@ impl StreamingHandler {
         if reply.is_empty() && !raw_response_preview.is_empty() {
             let message = format!(
                 "[{}] API 返回了数据但未包含有效内容（共{}个数据块，max_tokens={}）。\n可能原因：1)模型参数格式不被支持 2)内容安全过滤 3)Token预算不足。\n响应预览: {}",
-                model_name,
-                chunk_count,
-                max_tokens,
-                raw_response_preview.chars().take(500).collect::<String>()
+                model_name, chunk_count, max_tokens, raw_response_preview
             );
             on_event(ChatStreamEvent::Error(message.clone()));
             return Err(ChatError::StreamError { message });
