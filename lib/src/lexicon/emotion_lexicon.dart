@@ -6,6 +6,11 @@
 /// language be added without touching the normalizer.
 library;
 
+final bracketedTextFace = RegExp(
+  r'\[(?:捂脸|笑哭|比心|抱抱|鼓掌|偷笑|流泪|大笑|害羞|微笑|挥手|doge)\]',
+  caseSensitive: false,
+);
+
 /// Ordered affect cues. The first matching group wins, so specific emotions are
 /// listed before the catch-all `thinking` group.
 const emotionCues = <String, List<String>>{

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:talk2u/src/rust/api/data_models.dart';
 import 'package:talk2u/src/state/chat_state.dart';
 import 'package:talk2u/src/prompts/offline_prompt.dart';
+import 'package:talk2u/src/prompts/persona_prompts.dart';
 
 void main() {
   late ChatState state;
@@ -39,6 +40,47 @@ void main() {
       );
 
   group('asynchronous turn ownership', () {
+    test(
+      'default rename preserves historic speech and saved character identities',
+      () async {
+        expect(state.runtimeContext, contains(defaultCompanionName));
+        for (final system in [
+          '你是 Talk2U 的毛毛，一个喜欢收集有趣歌词的伙伴。',
+          '你是"DeepSeek"，一个AI角色。',
+          '你是"毛毛"，一个AI角色。',
+        ]) {
+          final history = [
+            Message(
+              id: 's',
+              role: MessageRole.system,
+              content: system,
+              model: 'system',
+              timestamp: 0,
+              messageType: MessageType.say,
+            ),
+            reply('r', '我小时候的小名叫毛毛。'),
+          ];
+          state.dispose();
+          state = ChatState(
+            readConversation: (id) async => conversation(id, history),
+          );
+          expect(await state.loadConversation('saved'), isTrue);
+          final context = state.runtimeContext;
+          final turns = buildOfflinePrompt(
+            state.messages,
+            runtimeContext: context,
+          ).messages;
+          final isLegacyDefault = system.startsWith('你是 Talk2U');
+          expect(context, isNot(contains(defaultCompanionName)));
+          expect(
+            turns[1].content,
+            isLegacyDefault ? defaultCompanionPrompt : system,
+          );
+          expect(turns.last.content, '我小时候的小名叫毛毛。');
+          expect(state.messages.first.content, system);
+        }
+      },
+    );
     test(
       'an earlier empty history cannot replace a newer saved chat',
       () async {

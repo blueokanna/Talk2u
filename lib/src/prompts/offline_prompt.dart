@@ -48,7 +48,7 @@ import 'package:talk2u/src/services/offline_llm_service.dart';
   var remaining = budget - (rewrite?.tokens ?? 0);
   final messages = <OfflineChatMessage>[];
   if (runtimeContext != null) {
-    final context = _fit(runtimeContext, 192);
+    final context = _fit(runtimeContext, 320);
     messages.add(OfflineChatMessage(role: 'system', content: context.text));
     remaining -= context.tokens;
   }
@@ -57,10 +57,13 @@ import 'package:talk2u/src/services/offline_llm_service.dart';
     // Leave room for the user's answer and the question that prompted it.
     final systemBudget = remaining - 384;
     if (systemBudget <= 4) break;
-    final fit = _fit(message.content, systemBudget);
+    final content = message.content.startsWith('你是 Talk2U 的毛毛，一个喜欢收集有趣歌词')
+        ? defaultCompanionPrompt
+        : message.content;
+    final fit = _fit(content, systemBudget);
     messages.add(OfflineChatMessage(role: 'system', content: fit.text));
     remaining -= fit.tokens;
-    if (fit.text.length != message.content.length) break;
+    if (fit.text.length != content.length) break;
   }
   final recent = <OfflineChatMessage>[];
   final recall = memories.take(3).join('\n').trim();

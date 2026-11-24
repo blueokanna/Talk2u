@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show MethodChannel;
+import 'package:flutter/services.dart' show HapticFeedback, MethodChannel;
 import 'package:talk2u/src/services/sherpa_speech_service.dart';
 import 'package:provider/provider.dart';
 import 'package:talk2u/l10n/generated/app_localizations.dart';
@@ -949,14 +949,20 @@ class _ChatPageState extends State<ChatPage>
 
         if (score is CatalogTrack) {
           playingCatalog = true;
+          final previous = _previousSong?.song;
           await playCatalogSelection(
             selection!,
             replay: performance == CompanionPerformance.replay,
+            exclude:
+                performance == CompanionPerformance.next &&
+                    previous is CatalogTrack
+                ? previous
+                : null,
             catalog: MusicCatalog.instance,
             current: () => mounted && token == _interaction,
-            play: (track, url, onStarted) {
+            play: (track, url, duration, onStarted) {
               final preview = _preview = CatalogPreview();
-              return preview.play(url, onStarted);
+              return preview.play(url, duration, onStarted);
             },
             started: (playing) {
               final track = playing.song as CatalogTrack;
@@ -966,12 +972,7 @@ class _ChatPageState extends State<ChatPage>
               _avatarController.perform(
                 _avatarController.supports('dance') ? 'dance' : 'happySoft',
               );
-              _showCaption(
-                track.gdSource == null
-                    ? strings.recordingPreview(track.title(language))
-                    : track.title(language),
-                duration: null,
-              );
+              _showCaption(track.title(language), duration: null);
             },
           );
         } else {
@@ -1131,14 +1132,6 @@ class _ChatPageState extends State<ChatPage>
 
   void _handleAvatarTap([AvatarTouch? area]) {
     final speech = OfflineSpeechService.instance;
-    if (speech.speaking ||
-        speech.generating ||
-        _chatState?.isStreaming == true ||
-        _performing) {
-      _endInteraction();
-      unawaited(_interruptAssistant());
-      return;
-    }
     if (area == null) return;
     final reaction = _touchResponses.react(
       area,
@@ -1147,6 +1140,17 @@ class _ChatPageState extends State<ChatPage>
       now: _clock.elapsedMilliseconds,
     );
     if (reaction == null) return;
+    if (speech.speaking ||
+        speech.generating ||
+        _normalSpeech.active ||
+        _chatState?.isStreaming == true ||
+        _performing ||
+        _callSession?.phase == CallPhase.thinking ||
+        _callSession?.phase == CallPhase.speaking) {
+      // Leave the mouth, active motion and playback caption with the current turn.
+      HapticFeedback.selectionClick();
+      return;
+    }
     if (area == AvatarTouch.body &&
         !speech.listening &&
         _callSession?.active != true &&
@@ -1165,6 +1169,10 @@ class _ChatPageState extends State<ChatPage>
       return;
     }
     if (_normalSpeech.active || speech.speaking || speech.generating) {
+      if (_callSession?.active == true) {
+        await _callSession!.interrupt();
+        return;
+      }
       await _cancelNormalSpeech();
       if (speech.speaking || speech.generating) await speech.stopSpeaking();
       return;
@@ -1369,7 +1377,7 @@ class _ChatPageState extends State<ChatPage>
       await showContactSettings(
         context,
         state.currentCharacter?.id ?? 'default',
-        state.currentCharacter?.name ?? 'Mao',
+        state.currentCharacter?.name ?? defaultCompanionName,
         id,
         state.currentCharacter?.buildSystemPrompt() ?? defaultCompanionPrompt,
       );
@@ -1457,9 +1465,16 @@ class _ChatPageState extends State<ChatPage>
         if (isOpened) FocusManager.instance.primaryFocus?.unfocus();
       },
       appBar: AppBar(
-        title: Consumer<ChatState>(
-          builder: (context, state, _) {
-            if (state.currentCharacter != null) {
+        title: Builder(
+          builder: (context) {
+            final (characterName, id, conversations) = context.select(
+              (ChatState s) => (
+                s.currentCharacter?.name,
+                s.currentConversationId,
+                s.conversations,
+              ),
+            );
+            if (characterName != null) {
               return GestureDetector(
                 onTap: _showChatOptions,
                 child: Row(
@@ -1469,7 +1484,7 @@ class _ChatPageState extends State<ChatPage>
                       radius: 14,
                       backgroundColor: theme.colorScheme.primaryContainer,
                       child: Text(
-                        _characterInitial(state.currentCharacter!.name),
+                        _characterInitial(characterName),
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
@@ -1480,7 +1495,7 @@ class _ChatPageState extends State<ChatPage>
                     const SizedBox(width: 8),
                     Flexible(
                       child: Text(
-                        state.currentCharacter!.name,
+                        characterName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -1494,55 +1509,62 @@ class _ChatPageState extends State<ChatPage>
                 ),
               );
             }
-            if (state.currentConversationId == null) {
-              return const Text('Talk2U');
+            if (id == null) {
+              return const Text(defaultCompanionName);
             }
-            final conv = state.conversations.where(
-              (c) => c.id == state.currentConversationId,
-            );
-            final title = conv.isNotEmpty && conv.first.title.isNotEmpty
-                ? conv.first.title
-                : 'Talk2U';
+            final summary = conversations.where((c) => c.id == id).firstOrNull;
+            final title = summary != null && summary.title.isNotEmpty
+                ? summary.title
+                : defaultCompanionName;
             return Text(title, maxLines: 1, overflow: TextOverflow.ellipsis);
           },
         ),
         centerTitle: true,
         actions: [
-          Consumer<ChatState>(
-            builder: (context, state, _) => AnimatedBuilder(
-              animation: OfflineSpeechService.instance,
-              builder: (context, _) {
-                final speech = OfflineSpeechService.instance;
-                return IconButton(
-                  tooltip: speech.capabilities.offlineTts
-                      ? (speech.speaking || speech.generating
-                            ? strings.stopReading
-                            : strings.readLastReply)
-                      : strings.noOfflineTtsPack,
-                  onPressed: speech.capabilities.offlineTts
-                      ? () => _speakLastReply(state)
-                      : null,
-                  icon: Icon(
-                    speech.speaking || speech.generating
-                        ? Icons.stop_circle_outlined
-                        : Icons.volume_up_outlined,
-                  ),
-                );
-              },
-            ),
+          AnimatedBuilder(
+            animation: Listenable.merge([
+              OfflineSpeechService.instance,
+              _caption,
+            ]),
+            builder: (context, _) {
+              final speech = OfflineSpeechService.instance;
+              final playing =
+                  _performing ||
+                  speech.speaking ||
+                  speech.generating ||
+                  _normalSpeech.active;
+              return IconButton(
+                tooltip: playing
+                    ? strings.stopReading
+                    : speech.capabilities.offlineTts
+                    ? strings.readLastReply
+                    : strings.noOfflineTtsPack,
+                onPressed: playing || speech.capabilities.offlineTts
+                    ? () => _speakLastReply(context.read<ChatState>())
+                    : null,
+                icon: Icon(
+                  playing
+                      ? Icons.stop_circle_outlined
+                      : Icons.volume_up_outlined,
+                ),
+              );
+            },
           ),
-          Consumer<ChatState>(
-            builder: (context, state, _) {
-              final isThinking = state.enableThinking;
+          Builder(
+            builder: (context) {
+              final (isThinking, provider, model) = context.select(
+                (ChatState s) =>
+                    (s.enableThinking, s.selectedProvider, s.selectedModel),
+              );
               return IconButton(
                 icon: Icon(
                   isThinking ? Icons.psychology : Icons.psychology_outlined,
                   color: isThinking ? theme.colorScheme.primary : null,
                 ),
                 tooltip:
-                    '${state.selectedProvider == null ? strings.notConfigured : providerDisplayName(state.selectedProvider!, strings)} · ${state.selectedModel}',
+                    '${provider == null ? strings.notConfigured : providerDisplayName(provider, strings)} · $model',
                 onPressed: () {
-                  state.setEnableThinking(!state.enableThinking);
+                  context.read<ChatState>().setEnableThinking(!isThinking);
                 },
               );
             },
@@ -1559,16 +1581,19 @@ class _ChatPageState extends State<ChatPage>
           ),
         ],
       ),
-      drawer: Consumer<ChatState>(
-        builder: (context, chatState, _) {
+      drawer: Builder(
+        builder: (context) {
+          final (chatState, conversations, id) = context.select(
+            (ChatState s) => (s, s.conversations, s.currentConversationId),
+          );
           return Drawer(
             child: SafeArea(
               child: Column(
                 children: [
                   Expanded(
                     child: ConversationListPage(
-                      conversations: chatState.conversations,
-                      currentConversationId: chatState.currentConversationId,
+                      conversations: conversations,
+                      currentConversationId: id,
                       onNewConversation: () {
                         Navigator.pop(context);
                         unawaited(OfflineSpeechService.instance.stopSpeaking());
@@ -1609,18 +1634,22 @@ class _ChatPageState extends State<ChatPage>
           );
         },
       ),
-      body: Consumer<ChatState>(
-        builder: (context, chatState, _) {
+      body: Builder(
+        builder: (context) {
+          final (chatState, characterId, characterModel) = context.select(
+            (ChatState s) => (
+              s,
+              s.currentCharacter?.id,
+              s.currentCharacter?.live2dModelPath,
+            ),
+          );
           final session = _callSession;
           final callActive = session?.active ?? false;
-          final characterId = chatState.currentCharacter?.id;
           final overridePath = _modelOverrideCharacterId == characterId
               ? _modelOverridePath
               : null;
           final configuredPath =
-              overridePath?.trim() ??
-              chatState.currentCharacter?.live2dModelPath.trim() ??
-              '';
+              overridePath?.trim() ?? characterModel?.trim() ?? '';
           final fallback = characterId == null
               ? _uiPreferences?.defaultAvatar ?? ''
               : '';
@@ -1733,7 +1762,8 @@ class _ChatPageState extends State<ChatPage>
                                           ),
                                       menuChildren: [
                                         for (final entry in {
-                                          Live2dModelPaths.bundledMao: 'Mao',
+                                          Live2dModelPaths.bundledMao:
+                                              defaultCompanionName,
                                           Live2dModelPaths.bundledDeepSeek:
                                               'DeepSeek',
                                         }.entries)
@@ -1938,7 +1968,7 @@ class _ChatPageState extends State<ChatPage>
                                                 size: 16,
                                               ),
                                               label: Text(
-                                                '$text\n${_catalogTrack?.gdSource == null ? strings.recordingOpenTrack : strings.recordingOpenOriginal}',
+                                                '$text\n${strings.recordingOpenOriginal}',
                                                 textAlign: TextAlign.center,
                                               ),
                                               onPressed: () async {
@@ -1980,27 +2010,47 @@ class _ChatPageState extends State<ChatPage>
                           ),
                         ),
                       ),
-                      ChatExecutionStatus(
-                        chatState: chatState,
-                        session: _callSession,
+                      Builder(
+                        builder: (context) => ChatExecutionStatus(
+                          offlineProvider: context.select(
+                            (ChatState s) => s.usesAndroidOfflineProvider,
+                          ),
+                          session: _callSession,
+                        ),
                       ),
-                      if (chatState.errorMessage != null)
-                        keyboardVisible
-                            ? ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  maxHeight: 112,
-                                ),
-                                child: SingleChildScrollView(
-                                  child: _buildErrorBanner(chatState),
-                                ),
-                              )
-                            : _buildErrorBanner(chatState),
+                      Builder(
+                        builder: (context) {
+                          final (error, canRetry) = context.select(
+                            (ChatState s) => (
+                              s.errorMessage,
+                              s.currentConversationId != null,
+                            ),
+                          );
+                          if (error == null) return const SizedBox.shrink();
+                          final banner = ChatErrorBanner(
+                            message: error,
+                            canRetry: canRetry,
+                            onRetry: _handleRetry,
+                            onDismiss: chatState.clearError,
+                          );
+                          return keyboardVisible
+                              ? ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    maxHeight: 112,
+                                  ),
+                                  child: SingleChildScrollView(child: banner),
+                                )
+                              : banner;
+                        },
+                      ),
                       AnimatedBuilder(
                         animation: OfflineSpeechService.instance,
                         builder: (context, _) {
                           final speech = OfflineSpeechService.instance;
                           return ChatInput(
-                            isStreaming: chatState.isStreaming,
+                            isStreaming: context.select(
+                              (ChatState s) => s.isStreaming,
+                            ),
                             onSend: _handleSend,
                             onStop: () {
                               unawaited(
@@ -2059,21 +2109,21 @@ class _ChatPageState extends State<ChatPage>
           ),
           const Divider(height: 1),
           Expanded(
-            child: ChatMessageArea(
-              chatState: chatState,
-              scrollController: _scrollController,
-              onChooseCharacter: _openCharacterList,
+            child: Builder(
+              builder: (context) {
+                context.select(
+                  (ChatState s) => (s.displayMessages, s.isStreaming),
+                );
+                return ChatMessageArea(
+                  chatState: chatState,
+                  scrollController: _scrollController,
+                  onChooseCharacter: _openCharacterList,
+                );
+              },
             ),
           ),
         ],
       ),
     );
   }
-
-  Widget _buildErrorBanner(ChatState chatState) => ChatErrorBanner(
-    message: chatState.errorMessage ?? '',
-    canRetry: chatState.currentConversationId != null,
-    onRetry: _handleRetry,
-    onDismiss: chatState.clearError,
-  );
 }

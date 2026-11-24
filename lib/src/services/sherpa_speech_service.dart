@@ -30,7 +30,7 @@ class SenseVoiceRecognition {
 
   factory SenseVoiceRecognition.fromMap(Map<dynamic, dynamic> value) =>
       SenseVoiceRecognition(
-        text: value['text']?.toString().trim() ?? '',
+        text: value['text'] is String ? (value['text'] as String).trim() : '',
         language: value['language']?.toString() ?? '',
         emotion: value['emotion']?.toString() ?? '',
         event: value['event']?.toString() ?? '',
@@ -851,9 +851,12 @@ class SherpaSpeechService extends ChangeNotifier {
       lastAudioSeconds = (value['audioSeconds'] as num?)?.toDouble() ?? 0;
       lastRecognition = recognition;
       _recognitionDetailsController.add(recognition);
-      if (recognition.text.isNotEmpty) {
-        _recognitionController.add(recognition.text);
+      if (!hardwareAccelerationVerified ||
+          lastAudioSeconds <= 0 ||
+          recognition.text.isEmpty) {
+        return null;
       }
+      _recognitionController.add(recognition.text);
       return recognition.text;
     } catch (error) {
       hardwareAccelerationVerified = false;

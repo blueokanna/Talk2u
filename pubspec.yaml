@@ -1,7 +1,7 @@
 name: talk2u
 description: "On-device character chat with Live2D, MOSS speech synthesis and Qwen3 on the Qualcomm NPU."
 publish_to: 'none'
-version: 1.0.2+1
+version: 1.0.4+3
 
 environment:
   sdk: ^3.11.0
@@ -82,7 +82,7 @@ flutter:
   uses-material-design: true
 
   assets:
-    - assets/Talk2U.png
+    - assets/stickers/
     - assets/fonts/
     - model/Live2d/mao/ReadMe.txt
     - model/Live2d/deepseek/deepseek_l2d/

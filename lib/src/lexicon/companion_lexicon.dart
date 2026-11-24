@@ -1,6 +1,15 @@
 import 'package:talk2u/src/lexicon/song_score.dart';
 
-enum PerformanceKind { dance, song, replay, catalog, stop, observe }
+enum PerformanceKind {
+  dance,
+  song,
+  recording,
+  next,
+  replay,
+  catalog,
+  stop,
+  observe,
+}
 
 final companionToolTopic = RegExp(
   r'歌|曲|音乐|唱|播放|放点|来点|听听|跳舞|摄像头|镜头|看看我|看我|表情|\b(song|music|play|sing|camera|look at me|expression|dance)\b',
@@ -13,12 +22,15 @@ class CompanionPerformance {
     : this._(PerformanceKind.song, null, song);
   const CompanionPerformance.named(String title)
     : this._(PerformanceKind.song, title);
+  const CompanionPerformance.recording([String? title])
+    : this._(PerformanceKind.recording, title);
 
   final PerformanceKind kind;
   final String? title;
   final SongEntry? selected;
   static const dance = CompanionPerformance._(PerformanceKind.dance);
   static const song = CompanionPerformance._(PerformanceKind.song);
+  static const next = CompanionPerformance._(PerformanceKind.next);
   static const replay = CompanionPerformance._(PerformanceKind.replay);
   static const catalog = CompanionPerformance._(PerformanceKind.catalog);
   static const stop = CompanionPerformance._(PerformanceKind.stop);
@@ -52,7 +64,7 @@ final _catalog = RegExp(
   r'^(?:你(?:还)?会唱(?:什么|哪些)歌(?:曲)?|你会唱的歌有哪些|看看歌单|歌单)[呀呢吗？?！!。\s]*$',
 );
 final _zhTitle = RegExp(
-  '^$_prefix(?:唱|哼|播放|点播|点歌|放(?=一首|首|《|[a-zA-Z\\s])|来一首|点(?:一首|首)|(?:我)?想听(?=《|一首))(?:一首|一支|一曲|首|支|个)?\\s*(.*?)$_suffix',
+  '^$_prefix(唱|哼|播放|点播|点歌|放(?=一首|首|《|[a-zA-Z\\s])|来一首|点(?:一首|首)|(?:我)?想听(?=《|一首))(?:一首|一支|一曲|首|支|个)?\\s*(.*?)$_suffix',
 );
 final _wantToHear = RegExp('^(?:我)?想(?:要)?听(?:一首|首)?\\s*(.*?)$_suffix');
 final _discussion = RegExp(r'^(?:歌[的有时是很能不真好比]|得|过|功|法|片|戏的)');
@@ -83,35 +95,40 @@ CompanionPerformance? performanceRequest(String text) {
     return CompanionPerformance.observe;
   }
   if (RegExp(
-    r'^(?:暂停播放|停止播放|关掉音乐|别放了|stop (?:the )?music|stop playback)[。！!.\s]*$',
+    r'^(?:暂停播放|停止播放|取消播放|取消点歌|关掉音乐|别放了|stop (?:the )?music|(?:stop|cancel) playback)[。！!.\s]*$',
     caseSensitive: false,
   ).hasMatch(value)) {
     return CompanionPerformance.stop;
   }
   if (_dance.hasMatch(value)) return CompanionPerformance.dance;
   if (_again.hasMatch(value)) return CompanionPerformance.replay;
-  if (_another.hasMatch(value)) return CompanionPerformance.song;
+  if (_another.hasMatch(value)) return CompanionPerformance.next;
   if (_catalog.hasMatch(value)) return CompanionPerformance.catalog;
   final artistRequest = RegExp(
     r'^(?:我)?(?:想要|想听|来|要)一首\s*(.+?)\s*的歌(?:曲)?[。！？!?.\s]*$',
   ).firstMatch(value);
   if (artistRequest != null) {
-    return CompanionPerformance.named('${artistRequest[1]}的歌');
+    return CompanionPerformance.recording('${artistRequest[1]}的歌');
   }
   final chinese = _zhTitle.firstMatch(value);
   if (chinese != null) {
-    final title = chinese[1]!.trim();
+    final title = chinese[2]!.trim();
+    final sing = chinese[1] == '唱' || chinese[1] == '哼';
     if (const {'', '歌', '歌曲', '曲', '一曲'}.contains(title)) {
-      return CompanionPerformance.song;
+      return sing
+          ? CompanionPerformance.song
+          : const CompanionPerformance.recording();
     }
     if (_discussion.hasMatch(title)) return null;
-    return CompanionPerformance.named(_unquoteTitle(title));
+    return sing
+        ? CompanionPerformance.named(_unquoteTitle(title))
+        : CompanionPerformance.recording(_unquoteTitle(title));
   }
   final wanted = _wantToHear.firstMatch(value)?[1];
   if (wanted != null &&
       (builtInSongs.any((song) => song.matches(wanted)) ||
           RegExp(r'^[a-zA-Z]|的歌(?:曲)?$').hasMatch(wanted))) {
-    return CompanionPerformance.named(wanted);
+    return CompanionPerformance.recording(wanted);
   }
   final invitation = _enInvitation.firstMatch(value)?[1]?.trim();
   if (invitation == null) return null;
@@ -130,7 +147,7 @@ CompanionPerformance? performanceRequest(String text) {
     case 'another song':
     case 'sing another song':
     case 'play another song':
-      return CompanionPerformance.song;
+      return CompanionPerformance.next;
     case 'what songs can you sing':
     case 'show me the songbook':
       return CompanionPerformance.catalog;
@@ -138,13 +155,16 @@ CompanionPerformance? performanceRequest(String text) {
   final english = _enTitle.firstMatch(invitation);
   if (english == null) return null;
   final title = english[1]?.trim() ?? '';
+  final play = invitation.toLowerCase().startsWith('play');
   if (const {
     '',
     'a song',
     'for me',
     'something',
   }.contains(title.toLowerCase())) {
-    return CompanionPerformance.song;
+    return play
+        ? const CompanionPerformance.recording()
+        : CompanionPerformance.song;
   }
   if (RegExp(
     r'^(?:a song\s(?!by\b)|about\s|along\b)',
@@ -152,7 +172,9 @@ CompanionPerformance? performanceRequest(String text) {
   ).hasMatch(title)) {
     return null;
   }
-  return CompanionPerformance.named(_unquoteTitle(title));
+  return play
+      ? CompanionPerformance.recording(_unquoteTitle(title))
+      : CompanionPerformance.named(_unquoteTitle(title));
 }
 
 ({String title, String artist}) recordingQuery(String query) {

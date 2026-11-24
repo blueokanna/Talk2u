@@ -113,7 +113,7 @@ abstract class AppLocalizations {
   /// No description provided for @voiceInterruptionsHint.
   ///
   /// In en, this message translates to:
-  /// **'For headphones or a quiet room. By default, tap the character to interrupt. Takes effect on the next call.'**
+  /// **'Speak over a reply when echo cancellation is active. Takes effect on the next call. Tapping the character keeps playback going.'**
   String get voiceInterruptionsHint;
 
   /// No description provided for @liveWallpaper.
@@ -413,7 +413,7 @@ abstract class AppLocalizations {
   /// No description provided for @recordingPreviewFailed.
   ///
   /// In en, this message translates to:
-  /// **'I found the track, but the audio wouldn’t play.'**
+  /// **'I found the track, but couldn’t play a full recording this time.'**
   String get recordingPreviewFailed;
 
   /// No description provided for @recordingOpenMusic.
@@ -1859,7 +1859,7 @@ abstract class AppLocalizations {
   /// No description provided for @regularAssistant.
   ///
   /// In en, this message translates to:
-  /// **'Standard assistant'**
+  /// **'大肥鱼'**
   String get regularAssistant;
 
   /// No description provided for @directChat.
@@ -1871,7 +1871,7 @@ abstract class AppLocalizations {
   /// No description provided for @noCharacterSettings.
   ///
   /// In en, this message translates to:
-  /// **'Do not use a character profile'**
+  /// **'Default chat companion'**
   String get noCharacterSettings;
 
   /// No description provided for @characterSaveFailed.

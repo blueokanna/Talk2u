@@ -3,7 +3,6 @@ import 'package:talk2u/l10n/generated/app_localizations.dart';
 import 'package:talk2u/src/services/call_session.dart';
 import 'package:talk2u/src/services/moss_tts_service.dart';
 import 'package:talk2u/src/services/offline_llm_service.dart';
-import 'package:talk2u/src/state/chat_state.dart';
 import 'package:talk2u/src/widgets/fluid_switcher.dart';
 
 /// One-line execution route summary: LLM backend, TTS backend, duplex mode.
@@ -15,11 +14,11 @@ import 'package:talk2u/src/widgets/fluid_switcher.dart';
 class ChatExecutionStatus extends StatelessWidget {
   const ChatExecutionStatus({
     super.key,
-    required this.chatState,
+    required this.offlineProvider,
     required this.session,
   });
 
-  final ChatState chatState;
+  final bool offlineProvider;
   final CallSession? session;
 
   @override
@@ -37,7 +36,7 @@ class ChatExecutionStatus extends StatelessWidget {
         final colors = theme.colorScheme;
         final items = <({IconData icon, String label, Color color})>[];
 
-        if (chatState.usesAndroidOfflineProvider) {
+        if (offlineProvider) {
           items.add((
             icon: llm.hardwareAccelerationVerified
                 ? Icons.memory

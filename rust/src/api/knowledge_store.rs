@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufWriter, Write};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use flutter_rust_bridge::frb;
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,9 @@ const FACT_SIMILARITY_THRESHOLD: f64 = 0.62;
 const CONTEXT_DEDUP_SIMILARITY_THRESHOLD: f64 = 0.88;
 const NON_CRITICAL_UPDATE_FLOOR: f64 = 0.55;
 const MAX_RELATED_FACTS_IN_CONTEXT: usize = 12;
+// Different engines can update the same facts file. Serialize writers from
+// their initial read through the rename; readers see either complete version.
+static FACT_WRITES: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FactCategory {
@@ -38,13 +43,6 @@ pub struct Fact {
     pub confidence: f64,
     pub hit_count: u32,
     pub context_snippet: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct KnowledgeIndex {
-    pub keyword_index: HashMap<String, Vec<String>>,
-    pub entity_index: HashMap<String, Vec<String>>,
-    pub category_index: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -89,14 +87,23 @@ impl KnowledgeStore {
             .join(format!("{}_index.json", conversation_id)))
     }
 
-    pub fn save_facts(&self, conversation_id: &str, facts: &[Fact]) -> Result<(), ChatError> {
+    fn save_facts(&self, conversation_id: &str, facts: &[Fact]) -> Result<(), ChatError> {
         let path = self.facts_path(conversation_id)?;
-        let json = serde_json::to_string_pretty(facts).map_err(|e| ChatError::StorageError {
-            message: format!("Failed to serialize facts: {}", e),
-        })?;
-        fs::write(&path, json).map_err(|e| ChatError::StorageError {
-            message: format!("Failed to write facts: {}", e),
-        })
+        let staging = path.with_extension("json.tmp");
+        let result = (|| -> std::io::Result<()> {
+            let mut output = BufWriter::new(fs::File::create(&staging)?);
+            serde_json::to_writer(&mut output, facts)?;
+            output.flush()?;
+            drop(output);
+            fs::rename(&staging, &path)
+        })();
+        if let Err(error) = result {
+            let _ = fs::remove_file(staging);
+            return Err(ChatError::StorageError { message: format!("Failed to save facts: {error}") });
+        }
+        // Older builds wrote a derived index. Search ranks the facts directly.
+        let _ = fs::remove_file(self.index_path(conversation_id)?);
+        Ok(())
     }
 
     pub fn load_facts(&self, conversation_id: &str) -> Result<Vec<Fact>, ChatError> {
@@ -113,6 +120,7 @@ impl KnowledgeStore {
     }
 
     pub fn add_facts(&self, conversation_id: &str, new_facts: Vec<Fact>) -> Result<(), ChatError> {
+        let _guard = FACT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
         let mut existing = self.load_facts(conversation_id)?;
 
         for new_fact in new_facts {
@@ -144,9 +152,7 @@ impl KnowledgeStore {
             }
         }
 
-        self.save_facts(conversation_id, &existing)?;
-        self.rebuild_index(conversation_id, &existing)?;
-        Ok(())
+        self.save_facts(conversation_id, &existing)
     }
 
     fn facts_are_similar(a: &str, b: &str) -> bool {
@@ -267,64 +273,18 @@ impl KnowledgeStore {
         a.iter().any(|ea| b.iter().any(|eb| ea == eb))
     }
 
-    fn rebuild_index(&self, conversation_id: &str, facts: &[Fact]) -> Result<(), ChatError> {
-        let mut keyword_index: HashMap<String, Vec<String>> = HashMap::new();
-        let mut entity_index: HashMap<String, Vec<String>> = HashMap::new();
-        let mut category_index: HashMap<String, Vec<String>> = HashMap::new();
-
-        for fact in facts {
-            for kw in &fact.keywords {
-                keyword_index
-                    .entry(kw.clone())
-                    .or_default()
-                    .push(fact.id.clone());
-            }
-            for entity in &fact.entities {
-                entity_index
-                    .entry(entity.clone())
-                    .or_default()
-                    .push(fact.id.clone());
-            }
-            let cat_key = format!("{:?}", fact.category);
-            category_index
-                .entry(cat_key)
-                .or_default()
-                .push(fact.id.clone());
-        }
-
-        let index = KnowledgeIndex {
-            keyword_index,
-            entity_index,
-            category_index,
-        };
-
-        let path = self.index_path(conversation_id)?;
-        let json = serde_json::to_string_pretty(&index).map_err(|e| ChatError::StorageError {
-            message: format!("Failed to serialize index: {}", e),
-        })?;
-        fs::write(&path, json).map_err(|e| ChatError::StorageError {
-            message: format!("Failed to write index: {}", e),
-        })
-    }
-
-    pub fn search_facts(
-        &self,
-        conversation_id: &str,
+    pub(crate) fn search_facts(
+        facts: &[Fact],
         query: &str,
         top_k: usize,
     ) -> Vec<FactSearchResult> {
-        let facts = match self.load_facts(conversation_id) {
-            Ok(f) => f,
-            Err(_) => return Vec::new(),
-        };
-
         if facts.is_empty() {
             return Vec::new();
         }
 
         let query_keywords = MemoryEngine::extract_keywords(query);
         if query_keywords.is_empty() {
-            return Self::get_priority_facts(&facts, top_k);
+            return Self::get_priority_facts(facts, top_k);
         }
 
         let total_docs = facts.len();
@@ -332,7 +292,7 @@ impl KnowledgeStore {
         let mut all_doc_keywords: Vec<Vec<String>> = Vec::new();
         let mut total_len = 0usize;
 
-        for fact in &facts {
+        for fact in facts {
             let mut doc_kw = fact.keywords.clone();
             doc_kw.extend(MemoryEngine::extract_keywords(&fact.content));
             doc_kw.extend(MemoryEngine::extract_keywords(&fact.context_snippet));
@@ -666,7 +626,9 @@ impl KnowledgeStore {
     }
 
     pub fn delete_knowledge(&self, conversation_id: &str) -> Result<(), ChatError> {
+        let _guard = FACT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
         let facts_path = self.facts_path(conversation_id)?;
+        let _ = fs::remove_file(facts_path.with_extension("json.tmp"));
         let index_path = self.index_path(conversation_id)?;
         if facts_path.exists() {
             fs::remove_file(&facts_path).map_err(|e| ChatError::StorageError {
@@ -682,14 +644,19 @@ impl KnowledgeStore {
     }
 
     pub fn record_hits(&self, conversation_id: &str, fact_ids: &[String]) -> Result<(), ChatError> {
+        if fact_ids.is_empty() { return Ok(()); }
+        let _guard = FACT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
         let mut facts = self.load_facts(conversation_id)?;
+        let mut changed = false;
         for fact in &mut facts {
             if fact_ids.contains(&fact.id) {
-                fact.hit_count += 1;
+                changed = true;
+                fact.hit_count = fact.hit_count.saturating_add(1);
                 fact.last_confirmed_at = crate::api::clock::now_millis();
             }
         }
-        self.save_facts(conversation_id, &facts)
+        if changed { self.save_facts(conversation_id, &facts)?; }
+        Ok(())
     }
 }
 

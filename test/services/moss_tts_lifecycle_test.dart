@@ -13,6 +13,9 @@ import 'package:talk2u/src/services/recording_library.dart';
 class _Player extends Fake implements AudioPlayer {
   final completed = StreamController<void>.broadcast();
   final played = <String>[];
+  final rates = <double>[];
+  @override
+  Future<void> setPlaybackRate(double value) async => rates.add(value);
   Completer<void>? playGate;
   int stops = 0;
   @override
@@ -321,12 +324,23 @@ void main() {
     expect(done, isTrue);
   });
 
+  test('speech can start on the first comma before a sentence ends', () async {
+    final text = StreamController<String>();
+    final speech = service.speakStream(text.stream, toCompletion: true);
+    text.add('我在听，');
+    await _until(() => player.played.isNotEmpty);
+    await text.close();
+    player.completed.add(null);
+    await speech;
+  });
+
   test('streaming starts the first sentence before the text closes', () async {
     final text = StreamController<String>();
     final speech = service.speakStream(text.stream, toCompletion: true);
     text.add('第一句已经完成。');
     await _until(() => player.played.isNotEmpty);
     expect(calls.where((value) => value == 'synthesize'), hasLength(1));
+    expect(player.rates, [MossTtsService.speechPlaybackRate]);
 
     // The second sentence is still incomplete: it must not be synthesised yet.
     text.add('第二句还没有');

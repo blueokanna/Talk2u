@@ -6,7 +6,7 @@ This document describes the implemented behavior and its verification boundary. 
 
 [简体中文](README.md) · [Build requirements](#build-requirements) · [Hardware and models](docs/on_device_llm.md)
 
-| Chat with Mao | DeepSeek on stage |
+| Default companion in chat | DeepSeek on stage |
 | :---: | :---: |
 | <img src="docs/previews/plk110-xuwei.png" width="240" alt="Mao playing a Xu Wei song, with its title and artist displayed"> | <img src="docs/previews/plk110-deepseek-stage.png" width="240" alt="DeepSeek's full-length expression preview in the PLK110 test app"> |
 
@@ -14,7 +14,8 @@ Both screenshots were captured on a PLK110. The chat menu lets you switch avatar
 
 ## Using a companion
 
-- **Speakerphone calls.** Capture pauses during replies, songs and music playback by default and resumes afterwards. Tap the avatar to interrupt. To interrupt a spoken reply by voice, enable the option in chat settings before starting the next call. This requires an active Android echo canceller.
+- **Chat and speech.** The default companion is 大肥鱼. Replies can include text faces and bundled stickers. Spoken replies use the dialogue at 1.18× speed and can start synthesis at the first clause. Online tracks are checked against the catalog duration before playback.
+- **Speakerphone calls.** Capture pauses during replies, songs and music playback by default and resumes afterwards. Tapping the avatar keeps the audio playing. To interrupt a spoken reply by voice, enable the option in chat settings before starting the next call. This requires an active Android echo canceller.
 - **Music.** Type or say “Play a song by The Weeknd” or “我想要听许巍的歌曲”. The companion searches for the artist and starts playback. Ask for the next song, a replay or “Stop the music”. Both online and on-device models can select actions for other phrasings. Streaming requires a network connection. The app tries the primary GD Studio API and then the secondary site. Imported recordings play locally. Asking the character to sing “Twinkle, Twinkle, Little Star” uses the installed MOSS voice.
 - **Camera and expressions.** Download FER+ (35 MB) in Android settings, then ask “Look at me” and confirm camera access. The app uses the front camera for gaze following and local expression estimates. A sustained downturned expression can prompt the character to offer company. Only numerical observations leave the Android camera component. Low-memory devices with Camera2 face detection can follow face position after the model passes verification.
 - **Personal settings.** Online and offline chat receive the device's local time, UTC offset, app language and selected model. The gender setting defaults to male and can be changed to female.
@@ -71,7 +72,7 @@ Speech and local inference weights are installed separately. [Download model fil
 | Local memory and knowledge | Implemented | Rust local storage, recent context, summaries, and fact retrieval; durable system blocks are kept within a token budget |
 | Android local LLM | Implemented | Upstream Qwen3 and its Huihui derivative use QAIRT or Q4_0/Q8_0 GGUF. GGUF tries HTP, OpenCL and CPU in order. The 4096-token context reserves 512–3072 tokens for output according to the prompt length |
 | Offline STT | Implemented | sherpa-onnx SenseVoice 2024-07-17 INT8 QNN context on SM8850, preserving ASR/LID/SER/AED results |
-| Continuous voice call | Android | Capture pauses during playback by default. Tap to interrupt. Opt-in voice interruption uses hardware AEC, reference-anchored double-talk detection and transcript filtering |
+| Continuous voice call | Android | Capture pauses during playback by default. Opt-in voice interruption uses hardware AEC, reference-anchored double-talk detection and transcript filtering |
 | Regenerate | Implemented | The rejected reply is excluded from the new prompt, an explicit anti-repetition directive is added, sampling uses temperature/top_p 0.95, and the old message is replaced in place |
 | Idle resource use | Implemented | Startup only probes MOSS/QNN capability and loads HTP contexts on the first utterance; no 1 Hz telemetry polling, no always-on 30 ms stream timer, no automatic synthesis outside call mode, and Live2D stops continuous rendering in the background, off-screen, or under reduced motion |
 | Android offline TTS | Conditional | MOSS prefill/decode on QNN HTP and sampler/codec on ORT CPU; no system TTS fallback; emoji, Markdown, code, URLs and blank lines are filtered before synthesis |
@@ -354,7 +355,7 @@ Android recognition always uses the installed SenseVoice INT8 model through sher
 
 | Platform measurement | Mode | Microphone during playback |
 | --- | --- | --- |
-| Default settings | protected speakerphone | closed during playback, tap to interrupt |
+| Default settings | protected speakerphone | capture resumes after playback ends or is stopped |
 | Voice interruption enabled and AEC attached with `enabled == true` | full duplex | spoken replies accept voice interruption, music pauses capture |
 | AEC unavailable or refused | half duplex | closed until playback ends |
 
@@ -367,7 +368,7 @@ Energy says *when* to yield, not *whether* the transcript is the user's. A secon
 Interruption paths:
 
 1. With voice interruption enabled, sustained user speech can interrupt a spoken reply and start the next turn.
-2. Tap the Live2D area or the mic: playback and generation stop; in call mode the turn is handed back.
+2. Use the stop control or send “Stop the music” to end playback.
 3. Type in the composer: playback stops and the turn is marked as awaiting a reply.
 
 Two guards exist because this is now real full duplex: energy-based interruption is ignored for 900 ms after a turn is dispatched (otherwise the tail of the utterance that started the turn cancels the reply it triggered), and in the `thinking` state the reference is zero, so sustained speech is treated as a genuine interrupt and cancels generation. A 120 s idle turn timer returns the floor.

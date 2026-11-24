@@ -17,6 +17,16 @@ import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 import org.json.JSONObject
 
+private val senseVoiceTag = Regex("<\\|[^|>]*\\|>")
+
+internal fun speechWindowText(raw: String, event: String): String {
+    val label = event.trim().removePrefix("<|").removeSuffix("|>").lowercase()
+    // Some decoder versions omit the event on ordinary speech.
+    if (label.isNotEmpty() && label != "speech") return ""
+    val text = raw.replace(senseVoiceTag, "").trim()
+    return if (text.any { it.isLetterOrDigit() }) text else ""
+}
+
 internal class SenseVoiceQnnRuntime(private val context: Context) : AutoCloseable {
     private var recognizer: OfflineRecognizer? = null
     private var activeRoot: File? = null
@@ -147,7 +157,7 @@ internal class SenseVoiceQnnRuntime(private val context: Context) : AutoCloseabl
                         stream.acceptWaveform(samples, SAMPLE_RATE)
                         active.decode(stream)
                         val result = active.getResult(stream)
-                        val text = result.text.trim()
+                        val text = speechWindowText(result.text, result.event)
                         if (text.isNotEmpty()) texts.add(text)
                         if (language.isEmpty()) language = result.lang
                         if (emotion.isEmpty()) emotion = result.emotion

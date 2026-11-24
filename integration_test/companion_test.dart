@@ -231,7 +231,11 @@ void main() {
             tester.widget<Text>(artist).data != firstSong,
       );
       debugPrint('Player changed to ${tester.widget<Text>(artist).data}');
+      final currentTitle = tester.widget<Text>(artist).data;
       await tester.tapAt(tester.getCenter(avatar));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(tester.widget<Text>(artist).data, currentTitle);
+      await request('停止播放');
       await _waitFor(tester, () => artist.evaluate().isEmpty);
     }
     if (sensors) {
@@ -470,12 +474,21 @@ void main() {
       await request('再唱一遍');
       await _waitFor(tester, () => voice.speaking);
       await verifySong(builtInSongs[1], 16320);
+      final position = voice.playbackProgress;
       await tester.tapAt(tester.getCenter(avatar));
+      await _waitFor(
+        tester,
+        () => voice.speaking && voice.playbackProgress > position,
+      );
+      await request('停止播放');
       await _waitFor(tester, resumed, timeout: const Duration(seconds: 5));
       await request('给我唱《生日快乐》');
       await _waitFor(tester, () => voice.speaking);
       await verifySong(builtInSongs[2], 12240);
       await tester.tapAt(tester.getCenter(avatar));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(voice.speaking, isTrue);
+      await request('停止播放');
       await _waitFor(tester, resumed, timeout: const Duration(seconds: 5));
       if (music) {
         await request('播放 The weekend 的歌曲');
@@ -485,6 +498,9 @@ void main() {
         );
         expect(speech.listening, isFalse);
         await tester.tapAt(tester.getCenter(avatar));
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(speech.listening, isFalse);
+        await request('停止播放');
         await _waitFor(tester, resumed, timeout: const Duration(seconds: 5));
       }
       await tester.tap(find.byTooltip(strings.endContinuousCall));

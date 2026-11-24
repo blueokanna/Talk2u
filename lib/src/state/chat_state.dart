@@ -47,7 +47,11 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   final UiPreferences? preferences;
   String get runtimeContext {
     final now = DateTime.now();
-    return 'Device local time ${now.toIso8601String().split('.').first}, UTC offset ${now.timeZoneOffset.inMinutes} minutes. '
+    final needsDefaultIdentity =
+        _currentCharacter == null &&
+        !_messages.any((message) => message.role == MessageRole.system);
+    final identity = needsDefaultIdentity ? defaultCompanionIdentity : '';
+    return '$identity$companionVisualStyle\nDevice local time ${now.toIso8601String().split('.').first}, UTC offset ${now.timeZoneOffset.inMinutes} minutes. '
         'User gender preference ${preferences?.userGender.name ?? 'male'}. '
         'App language ${preferences?.language.name ?? 'system'}, automatic speech ${preferences?.autoReadReplies ?? true}, model $_selectedModel.';
   }
@@ -174,7 +178,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   int _displayMessagesBuildCount = 0;
   String? _errorMessage;
   String? _lastFailedContent;
-  List<ConversationSummary> _conversations = [];
+  List<ConversationSummary> _conversations = const [];
   int _listRequest = 0;
   StreamSubscription<ChatStreamEvent>? _streamSubscription;
   final StreamController<ChatStreamEvent> _responseEvents =
@@ -240,8 +244,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   String? get lastFailedContent => _lastFailedContent;
   int get completedResponseRevision => _completedResponseRevision;
   String? get regeneratingMessageId => _regeneratingMessageId;
-  List<ConversationSummary> get conversations =>
-      List.unmodifiable(_conversations);
+  List<ConversationSummary> get conversations => _conversations;
   Character? get currentCharacter => _currentCharacter;
   String get selectedModel => _selectedModel;
   List<ProviderProfile> get providers => List.unmodifiable(_providers);
@@ -439,7 +442,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final conversations = await _listConversations();
       if (_disposed || request != _listRequest) return;
-      _conversations = conversations;
+      _conversations = List.unmodifiable(conversations);
       notifyListeners();
     } catch (e) {
       debugPrint('Failed to load conversations: $e');

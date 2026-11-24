@@ -762,38 +762,43 @@ class _Live2dAvatarState extends State<Live2dAvatar>
           if (widget.onTap != null || widget.onTouch != null)
             Positioned.fill(
               child: LayoutBuilder(
-                builder: (context, bounds) => GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onTapUp: (tap) async {
-                    final channel = _channel;
-                    if (widget.onTouch == null ||
-                        channel == null ||
-                        !_rendererReady) {
-                      widget.onTap?.call();
-                      return;
-                    }
-                    try {
-                      final area = await channel
-                          .invokeMethod<String>('hitTest', {
-                            'x': tap.localPosition.dx / bounds.maxWidth,
-                            'y': tap.localPosition.dy / bounds.maxHeight,
-                          });
-                      if (!mounted ||
-                          !_active ||
-                          !identical(channel, _channel)) {
+                builder: (context, bounds) => Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    radius: 36,
+                    highlightColor: Colors.transparent,
+                    onTap: () {},
+                    onTapUp: (tap) async {
+                      final channel = _channel;
+                      if (widget.onTouch == null ||
+                          channel == null ||
+                          !_rendererReady) {
+                        widget.onTap?.call();
                         return;
                       }
-                      for (final region in AvatarTouch.values) {
-                        if (region.name == area) {
-                          widget.onTouch?.call(region);
+                      try {
+                        final area = await channel
+                            .invokeMethod<String>('hitTest', {
+                              'x': tap.localPosition.dx / bounds.maxWidth,
+                              'y': tap.localPosition.dy / bounds.maxHeight,
+                            });
+                        if (!mounted ||
+                            !_active ||
+                            !identical(channel, _channel)) {
                           return;
                         }
+                        for (final region in AvatarTouch.values) {
+                          if (region.name == area) {
+                            widget.onTouch?.call(region);
+                            return;
+                          }
+                        }
+                        widget.onTap?.call();
+                      } on PlatformException {
+                        /* A retiring platform view can reject a tap. */
                       }
-                      widget.onTap?.call();
-                    } on PlatformException {
-                      /* A retiring platform view can reject a tap. */
-                    }
-                  },
+                    },
+                  ),
                 ),
               ),
             ),

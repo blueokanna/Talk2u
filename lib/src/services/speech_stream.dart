@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:talk2u/src/services/speech_text_normalizer.dart';
+import 'package:talk2u/src/services/speech_visual_filter.dart';
 
 /// Splits a growing model response into speakable units.
 ///
@@ -23,6 +24,7 @@ class SpeechStreamSegmenter {
 
   final List<int> _pending = <int>[];
   final _MarkdownFenceGate _fences = _MarkdownFenceGate();
+  final _visuals = SpeechVisualFilter();
   int _start = 0;
   int _scanned = 0;
   int _bracketDepth = 0;
@@ -36,7 +38,7 @@ class SpeechStreamSegmenter {
   /// speech.
   List<String> add(String delta) {
     if (delta.isEmpty) return const <String>[];
-    _append(_fences.filter(delta));
+    _append(_visuals.add(_fences.filter(delta)));
     return takeSentences();
   }
 
@@ -88,7 +90,7 @@ class SpeechStreamSegmenter {
 
   /// Flushes the remaining text at end-of-stream.
   List<String> flush() {
-    _append(_fences.flush());
+    _append(_visuals.add(_fences.flush()) + _visuals.finish());
     final result = takeSentences();
     while (_pending.isNotEmpty) {
       final clause = takeClause();
@@ -200,6 +202,13 @@ class SpeechStreamSegmenter {
   }
 
   bool _isLatinSentencePeriod(List<int> runes, int index) {
+    // A trailing T. can still become the text face T.T on the next delta.
+    if (index > _start &&
+        runes[index - 1] == 0x54 &&
+        (index == _start + 1 || !_isAsciiLetter(runes[index - 2])) &&
+        (index + 1 == runes.length || runes[index + 1] == 0x54)) {
+      return false;
+    }
     if (index + 1 < runes.length) {
       final next = runes[index + 1];
       if (next == 0x2E || _isAsciiDigit(next) || _isAsciiLetter(next)) {
@@ -246,15 +255,13 @@ class SpeechStreamSegmenter {
       rune == 0x0021 || // !
       rune == 0x003F || // ?
       rune == 0x2026 || // …
-      rune == 0xFF1B || // ；
-      rune == 0x003B; // ;
+      rune == 0xFF1B; // ；
 
   static bool _isClauseBreak(int rune) =>
       rune == 0x3001 || // 、
       rune == 0xFF0C || // ，
       rune == 0x002C || // ,
       rune == 0xFF1A || // ：
-      rune == 0x003A || // :
       rune == 0x2014 || // —
       rune == 0x2013; // –
 

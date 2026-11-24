@@ -88,6 +88,10 @@ class _StreamingBubble extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return ListenableBuilder(listenable: chatState, builder: _buildReply);
+  }
+
+  Widget _buildReply(BuildContext context, Widget? child) {
     final content = chatState.currentStreamingContent;
     if (content.isEmpty) {
       return const Padding(

@@ -170,6 +170,8 @@ class MossTtsService extends ChangeNotifier {
   final Stopwatch _playbackClock = Stopwatch();
   Duration _playbackDuration = Duration.zero;
   Duration _positionAnchor = Duration.zero;
+  double _playbackRate = 1.0;
+  static const speechPlaybackRate = 1.18;
   List<double> _amplitudeEnvelope = const [];
   File? _currentOutput;
   ({String voice, SongScore score, _MossAudio audio})? _lastSong;
@@ -506,7 +508,13 @@ class MossTtsService extends ChangeNotifier {
       generating = false;
       _segmentProgressStart = 0;
       _segmentProgressEnd = 1;
-      await _playAudio(audio, token, Completer<void>(), onStarted: onStarted);
+      await _playAudio(
+        audio,
+        token,
+        Completer<void>(),
+        rate: 1.0,
+        onStarted: onStarted,
+      );
     } catch (error) {
       if (token == _operation) {
         lastError = error.toString();
@@ -678,10 +686,14 @@ class MossTtsService extends ChangeNotifier {
     _speechBlockIterator = iterator;
     _speechTextClosed = false;
 
+    var queuedFirst = false;
     void emitSegments(Iterable<String> segments) {
       for (final segment in segments) {
         for (final chunk in splitMossText(segment, maxCharacters: 48)) {
-          if (!blocks.isClosed) blocks.add(chunk);
+          if (!blocks.isClosed) {
+            queuedFirst = true;
+            blocks.add(chunk);
+          }
         }
       }
     }
@@ -690,6 +702,10 @@ class MossTtsService extends ChangeNotifier {
       (delta) {
         if (operation != _operation) return;
         emitSegments(segmenter.add(delta));
+        if (!queuedFirst) {
+          final firstClause = segmenter.takeClause();
+          if (firstClause != null) emitSegments([firstClause]);
+        }
       },
       onError: (Object error, StackTrace stackTrace) {
         if (!blocks.isClosed) blocks.addError(error, stackTrace);
@@ -1025,6 +1041,7 @@ class MossTtsService extends ChangeNotifier {
     _MossAudio audio,
     int operation,
     Completer<void> startup, {
+    double rate = speechPlaybackRate,
     VoidCallback? onStarted,
   }) async {
     if (operation != _operation) throw const _MossCancelled();
@@ -1043,6 +1060,11 @@ class MossTtsService extends ChangeNotifier {
     _playbackCompleter = playback;
     await _queuePlayer(() async {
       if (operation != _operation) throw const _MossCancelled();
+      if (rate != _playbackRate) {
+        await _player.setPlaybackRate(rate);
+        _playbackRate = rate;
+        if (operation != _operation) throw const _MossCancelled();
+      }
       await _player.play(DeviceFileSource(audio.file.path));
     });
     if (operation != _operation) throw const _MossCancelled();
@@ -1076,7 +1098,7 @@ class MossTtsService extends ChangeNotifier {
 
   void _updateLipSync() {
     if (!speaking || _amplitudeEnvelope.isEmpty) return;
-    final elapsed = _positionAnchor + _playbackClock.elapsed;
+    final elapsed = _positionAnchor + _playbackClock.elapsed * _playbackRate;
     final durationMs = math.max(1, _playbackDuration.inMilliseconds);
     final positionMs = elapsed.inMilliseconds.clamp(0, durationMs);
     final localProgress = positionMs / durationMs;

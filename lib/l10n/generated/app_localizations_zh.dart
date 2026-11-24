@@ -15,7 +15,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get voiceInterruptions => '允许语音打断';
 
   @override
-  String get voiceInterruptionsHint => '适合戴耳机或安静环境。默认点一下角色即可打断，下次通话生效。';
+  String get voiceInterruptionsHint => '在下次通话生效。设备启用回声消除后，可以开口插话。点按角色会继续当前播放。';
 
   @override
   String get liveWallpaper => '设为动态壁纸';
@@ -174,7 +174,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get companionPlaybackStopped => '已停止播放。';
 
   @override
-  String get recordingPreviewFailed => '找到歌了，但这次音频没能播起来。';
+  String get recordingPreviewFailed => '找到曲目了，但这次没有可播放的完整录音。';
 
   @override
   String get recordingOpenMusic => '去音乐应用找';
@@ -968,13 +968,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get editCharacter => '编辑角色';
 
   @override
-  String get regularAssistant => '普通助手';
+  String get regularAssistant => '大肥鱼';
 
   @override
   String get directChat => '无需创建角色，直接开始对话';
 
   @override
-  String get noCharacterSettings => '不使用角色设定';
+  String get noCharacterSettings => '默认聊天伙伴';
 
   @override
   String characterSaveFailed(String error) {

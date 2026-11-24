@@ -209,12 +209,20 @@ impl ConversationStore {
         id: &str,
         update: impl FnOnce(&mut Conversation) -> Result<T, ChatError>,
     ) -> Result<T, ChatError> {
+        self.update_with_snapshot(id, update).map(|(_, result)| result)
+    }
+
+    fn update_with_snapshot<T>(
+        &self,
+        id: &str,
+        update: impl FnOnce(&mut Conversation) -> Result<T, ChatError>,
+    ) -> Result<(Conversation, T), ChatError> {
         let _guard = lock_conversations();
         let mut conversation = self.read_conversation(id)?;
         let result = update(&mut conversation)?;
         conversation.updated_at = crate::api::clock::now_millis();
         self.write_conversation(&conversation)?;
-        Ok(result)
+        Ok((conversation, result))
     }
 
     pub fn list_conversations(&self) -> Vec<ConversationSummary> {
@@ -339,11 +347,12 @@ impl ConversationStore {
         conversation_id: &str,
         message: Message,
     ) -> Result<Conversation, ChatError> {
-        self.update_conversation(conversation_id, |conv| {
+        let (snapshot, ()) = self.update_with_snapshot(conversation_id, |conv| {
             Self::append_message(conv, message);
             conv.turn_count += 1;
-            Ok(conv.clone())
-        })
+            Ok(())
+        })?;
+        Ok(snapshot)
     }
 
     /// Commit only to the history that produced this reply. A stale generation
@@ -533,6 +542,10 @@ impl ConversationStore {
         hits
     }
 }
+
+#[cfg(test)]
+#[path = "../../../build/perf-104/store_workload.rs"]
+mod perf_workload;
 
 #[cfg(test)]
 mod tests {

@@ -4,15 +4,8 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:talk2u/l10n/generated/app_localizations.dart';
 import 'package:talk2u/src/services/offline_llm_service.dart';
-import 'package:talk2u/src/state/chat_state.dart';
 import 'package:talk2u/src/widgets/chat_execution_status.dart';
 import 'package:talk2u/src/widgets/settings/on_device_models_section.dart';
-
-/// An offline-provider state without touching the Rust bridge.
-class _OfflineChatState extends ChatState {
-  @override
-  bool get usesAndroidOfflineProvider => true;
-}
 
 Widget _app(Widget child) => MaterialApp(
   locale: const Locale('zh'),
@@ -28,18 +21,12 @@ Widget _app(Widget child) => MaterialApp(
 
 void main() {
   testWidgets('execution status shows the offline LLM route', (tester) async {
-    final state = _OfflineChatState();
-    try {
-      await tester.pumpWidget(
-        _app(ChatExecutionStatus(chatState: state, session: null)),
-      );
-      await tester.pump();
-      expect(tester.takeException(), isNull);
-      // Not yet verified by a real generation, so the route must read pending.
-      expect(find.byIcon(Icons.pending_outlined), findsOneWidget);
-    } finally {
-      state.dispose();
-    }
+    await tester.pumpWidget(
+      _app(const ChatExecutionStatus(offlineProvider: true, session: null)),
+    );
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.byIcon(Icons.pending_outlined), findsOneWidget);
   });
 
   testWidgets('the Qwen card lists both Qwen3-4B-Instruct-2507 identities', (

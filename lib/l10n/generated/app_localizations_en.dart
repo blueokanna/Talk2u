@@ -16,7 +16,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get voiceInterruptionsHint =>
-      'For headphones or a quiet room. By default, tap the character to interrupt. Takes effect on the next call.';
+      'Speak over a reply when echo cancellation is active. Takes effect on the next call. Tapping the character keeps playback going.';
 
   @override
   String get liveWallpaper => 'Set live wallpaper';
@@ -192,7 +192,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get recordingPreviewFailed =>
-      'I found the track, but the audio wouldn’t play.';
+      'I found the track, but couldn’t play a full recording this time.';
 
   @override
   String get recordingOpenMusic => 'Find in music app';
@@ -1030,13 +1030,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get editCharacter => 'Edit character';
 
   @override
-  String get regularAssistant => 'Standard assistant';
+  String get regularAssistant => '大肥鱼';
 
   @override
   String get directChat => 'Start chatting without creating a character';
 
   @override
-  String get noCharacterSettings => 'Do not use a character profile';
+  String get noCharacterSettings => 'Default chat companion';
 
   @override
   String characterSaveFailed(String error) {

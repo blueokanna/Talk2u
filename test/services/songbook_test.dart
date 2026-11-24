@@ -29,7 +29,7 @@ void main() {
       }
       expect(scores.length, builtInSongs.length);
       expect(performanceRequest('唱首歌'), CompanionPerformance.song);
-      expect(performanceRequest('换一首吧'), CompanionPerformance.song);
+      expect(performanceRequest('换一首吧'), CompanionPerformance.next);
       expect(performanceRequest('再唱一遍'), CompanionPerformance.replay);
       expect(performanceRequest('你还会唱什么歌？'), CompanionPerformance.catalog);
       expect(

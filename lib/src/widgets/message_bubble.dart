@@ -83,6 +83,41 @@ class _MessageBubbleState extends State<MessageBubble> {
     super.dispose();
   }
 
+  static final _sticker = RegExp(
+    r'!\[([^\]\n]*)\]\(resource:assets/stickers/(hug|celebrate|wave)\.png\)',
+  );
+
+  Widget _streamingContent(TextStyle? style) {
+    final text = widget.content;
+    if (!text.contains('![') || !_sticker.hasMatch(text)) {
+      return SelectableText(
+        text,
+        style: style,
+        contextMenuBuilder: _selectionMenu,
+      );
+    }
+    final spans = <InlineSpan>[];
+    var start = 0;
+    for (final match in _sticker.allMatches(text)) {
+      spans.add(TextSpan(text: text.substring(start, match.start)));
+      spans.add(
+        WidgetSpan(
+          child: Image.asset(
+            'assets/stickers/${match[2]}.png',
+            width: 96,
+            height: 96,
+            semanticLabel: match[1],
+          ),
+        ),
+      );
+      start = match.end;
+    }
+    spans.add(TextSpan(text: text.substring(start)));
+    return SelectionArea(
+      child: Text.rich(TextSpan(children: spans), style: style),
+    );
+  }
+
   void _startEditing() {
     setState(() {
       _isEditing = true;
@@ -500,14 +535,9 @@ class _MessageBubbleState extends State<MessageBubble> {
                             height: 1.5,
                           ),
                         )
-                      // Re-parsing the full Markdown AST on every token delta is
-                      // quadratic for long replies. Streaming shows plain text;
-                      // the completed message is rendered as Markdown once.
                       : widget.isStreaming
-                      ? SelectableText(
-                          widget.content,
-                          contextMenuBuilder: _selectionMenu,
-                          style: theme.textTheme.bodyMedium?.copyWith(
+                      ? _streamingContent(
+                          theme.textTheme.bodyMedium?.copyWith(
                             color: textColor,
                             height: 1.5,
                           ),

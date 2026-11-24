@@ -38,7 +38,12 @@ internal class CompanionContacts(private val context: Context) {
         intent.data = null
         return mapOf("conversation" to conversation, "action" to data.host!!)
     }
-    private fun card(id: String) = JSONObject(store.getString("card:$id", "{}")!!)
+    private fun card(id: String) = JSONObject(store.getString("card:$id", "{}")!!).apply {
+        if (id == "default" && optString("name") in listOf("Mao", "毛毛")) {
+            put("name", "大肥鱼")
+            put("persona", optString("persona").replaceFirst("你是 Talk2U 的毛毛，", "你是 Talk2U 的大肥鱼，"))
+        }
+    }
     private fun eventKey(id: String, topic: String) = "event:$id:$topic"
 
     /** Schedule one wakeup for outstanding messages if the primary alarm is delayed. */

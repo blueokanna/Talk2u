@@ -2,6 +2,36 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:talk2u/src/services/speech_stream.dart';
 
 void main() {
+  test(
+    'text face punctuation split across deltas does not leave spoken letters',
+    () {
+      final stream = SpeechStreamSegmenter();
+      final spoken = <String>[];
+      for (final rune in '谢谢;-D T.T [捂脸]我在。'.runes) {
+        spoken.addAll(stream.add(String.fromCharCode(rune)));
+        final clause = stream.takeClause();
+        if (clause != null) spoken.add(clause);
+      }
+      spoken.addAll(stream.flush());
+      expect(spoken.join().replaceAll(' ', ''), '谢谢我在。');
+    },
+  );
+  test(
+    'image labels and nested destinations remain silent across every delta',
+    () {
+      final source =
+          '抱抱你。![隐藏？[标签]](https://cdn.example/a(b)/${'x' * 140}.png)![挥手](resource:assets/stickers/wave.png)我在。';
+      final stream = SpeechStreamSegmenter();
+      final spoken = <String>[];
+      for (final rune in source.runes) {
+        spoken.addAll(stream.add(String.fromCharCode(rune)));
+        final clause = stream.takeClause();
+        if (clause != null) spoken.add(clause);
+      }
+      spoken.addAll(stream.flush());
+      expect(spoken, ['抱抱你。', '我在。']);
+    },
+  );
   test('releases the first sentence before the rest of the reply arrives', () {
     final segmenter = SpeechStreamSegmenter();
     expect(segmenter.add('你好'), isEmpty);

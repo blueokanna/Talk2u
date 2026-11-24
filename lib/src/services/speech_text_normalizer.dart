@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:talk2u/src/lexicon/emotion_lexicon.dart';
+import 'package:talk2u/src/services/speech_visual_filter.dart';
 
 /// A silent stage direction extracted from a reply, positioned in the spoken
 /// text so the avatar can act while the matching phrase is being played.
@@ -61,6 +62,7 @@ abstract final class SpeechTextNormalizer {
     text = _normalizePunctuation(text);
 
     final spoken = StringBuffer();
+    var previous = '';
     final directions = <SpeechStageDirection>[];
     const pairs = <String, String>{
       '（': '）',
@@ -122,12 +124,16 @@ abstract final class SpeechTextNormalizer {
         }
         final emotion = _emotionForRune(rune);
         if (emotion != null) emojiEmotions.add(emotion);
-        _writeEmojiPause(spoken, text, end, emotion);
+        final pause = _emojiPause(previous, text, end, emotion);
+        if (pause.isNotEmpty) {
+          spoken.write(pause);
+          previous = pause[pause.length - 1];
+        }
         index = end;
         continue;
       }
 
-      if (_isInvisibleRune(rune)) {
+      if (_isInvisibleRune(rune) || _isEmojiJoiner(rune)) {
         index += width;
         continue;
       }
@@ -141,24 +147,31 @@ abstract final class SpeechTextNormalizer {
           index += width;
           continue;
         }
-        if (spoken.isNotEmpty && !_endsWithSpace(spoken)) spoken.write(' ');
+        if (spoken.isNotEmpty && previous != ' ') {
+          spoken.write(' ');
+          previous = ' ';
+        }
         index += width;
         continue;
       }
 
       if (character == '\n' || character == '\r') {
-        _writeSentenceBreak(spoken);
+        if (spoken.isNotEmpty && !_clauseEnd.contains(previous)) {
+          spoken.write('。');
+          previous = '。';
+        }
         index += width;
         continue;
       }
 
       spoken.write(character);
+      previous = character;
       index += width;
     }
 
-    var value = spoken.toString().trim();
-    value = _tidySpokenText(value);
-    final leading = spoken.length - spoken.toString().trimLeft().length;
+    final raw = spoken.toString();
+    final value = _tidySpokenText(raw.trim());
+    final leading = directions.isEmpty ? 0 : raw.length - raw.trimLeft().length;
 
     final mappedDirections = directions
         .map(
@@ -195,7 +208,28 @@ abstract final class SpeechTextNormalizer {
 
   static String _stripNonSpokenBlocks(String source) {
     var value = source.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-    value = value.replaceAll(RegExp(r'!\[[^\]]*\]\([^)]*\)'), '');
+    final visuals = SpeechVisualFilter();
+    // Preserve ordinary Markdown link labels before filtering bare URLs.
+    value = value.replaceAllMapped(
+      RegExp(r'(?<!!)\[([^\]\n]+)\]\(https?://[^()\s]+\)'),
+      (m) => m[1]!,
+    );
+    value = visuals.add(value) + visuals.finish();
+    value = value.replaceAll(RegExp(r'[0-9#*]\uFE0F?\u20E3'), '');
+    value = value.replaceAll(bracketedTextFace, '');
+    value = value.replaceAll(
+      RegExp(
+        r'(?:[:;=]-?[)D(Pp]|(?<![A-Za-z])(?:T[_ .-]T|Q[AQ]Q|TAT|[xX]D|[oO]_[oO]|\^[_-]?\^))(?![A-Za-z])',
+      ),
+      '',
+    );
+    value = value.replaceAll(
+      RegExp(
+        r'(?:[¯╰ヽヾづつっ٩ლ]+[\\_ ]*)?[（(](?=[^()（）\n]{0,28}[\^_ω▽∀•´｀ツД≧≦˘￣╥｡])[\p{S}\p{P}\p{M}\sωツДノつっづㅂ๑]{1,30}[)）][╯ﾉノづつっو✧_/¯]*',
+        unicode: true,
+      ),
+      '',
+    );
     value = value.replaceAllMapped(
       RegExp(r'\[([^\]]+)\]\([^)]*\)'),
       (match) => match.group(1) ?? '',
@@ -272,24 +306,17 @@ abstract final class SpeechTextNormalizer {
     return value;
   }
 
+  static const _clauseEnd = '。！？!?…，,、；;：:';
+
   static String _replaceLineBreaks(String source) {
-    final lines = source
-        .split('\n')
-        .map(_normalizeWhitespace)
-        .where((line) => line.isNotEmpty)
-        .toList(growable: false);
-    if (lines.isEmpty) return '';
     final buffer = StringBuffer();
-    for (final line in lines) {
-      if (buffer.isEmpty) {
-        buffer.write(line);
-        continue;
-      }
-      final previous = String.fromCharCode(_lastRune(buffer.toString()));
-      if (!'。！？!?…，,、；;：:'.contains(previous)) {
-        buffer.write('。');
-      }
+    var needsBreak = false;
+    for (final raw in source.split('\n')) {
+      final line = _normalizeWhitespace(raw);
+      if (line.isEmpty) continue;
+      if (needsBreak) buffer.write('。');
       buffer.write(line);
+      needsBreak = !_clauseEnd.contains(line[line.length - 1]);
     }
     return buffer.toString();
   }
@@ -297,33 +324,24 @@ abstract final class SpeechTextNormalizer {
   static String _normalizePunctuation(String source) {
     var value = source;
     value = value.replaceAllMapped(RegExp(r'\.{3,}|…{2,}'), (_) => '……');
-    value = value.replaceAll(RegExp(r'([。])\1+'), r'$1');
-    value = value.replaceAll(RegExp(r'([，,])\1+'), r'$1');
-    value = value.replaceAll(RegExp(r'([、])\1+'), r'$1');
-    value = value.replaceAll(RegExp(r'([！!])\1+'), r'$1');
-    value = value.replaceAll(RegExp(r'([？?])\1+'), r'$1');
-    value = value.replaceAll(RegExp(r'([；;])\1+'), r'$1');
-    value = value.replaceAll(RegExp(r'([：:])\1+'), r'$1');
+    value = value.replaceAllMapped(
+      RegExp(r'([。，,、！!？?；;：:])\1+'),
+      (m) => m[1]!,
+    );
     value = value.replaceAll(RegExp(r'[ \t]+'), ' ');
-    value = value.replaceAll(RegExp(r'\s+([，。！？；：、,.!?;:）】」』])'), r'$1');
-    value = value.replaceAll(RegExp(r'([（【「『])\s+'), r'$1');
     return value.trim();
   }
 
-  static void _writeEmojiPause(
-    StringBuffer spoken,
+  static String _emojiPause(
+    String previous,
     String source,
     int nextIndex,
     String? emotion,
   ) {
-    if (emotion == null) return;
+    if (emotion == null) return '';
     final next = _nextMeaningfulChar(source, nextIndex);
     final atClauseEnd = next == null || '。！？!?，,、；;：:…\n'.contains(next);
-    if (!atClauseEnd) return;
-
-    final previous = spoken.isEmpty
-        ? ''
-        : String.fromCharCode(_lastRune(spoken.toString()));
+    if (!atClauseEnd) return '';
     final pause = switch (emotion) {
       'happy' => '，',
       'sad' || 'thinking' || 'shy' => '……',
@@ -331,18 +349,8 @@ abstract final class SpeechTextNormalizer {
       'surprise' => '？',
       _ => '',
     };
-    if (pause.isEmpty) return;
-    if (pause.length == 1 && previous == pause) return;
-    if (pause == '……' && previous == '…') return;
-    spoken.write(pause);
-  }
-
-  static void _writeSentenceBreak(StringBuffer spoken) {
-    if (spoken.isEmpty) return;
-    final previous = String.fromCharCode(_lastRune(spoken.toString()));
-    if (!'。！？!?…，,、；;：:'.contains(previous)) {
-      spoken.write('。');
-    }
+    if (previous == pause || (pause == '……' && previous == '…')) return '';
+    return pause;
   }
 
   static String? _nextMeaningfulChar(String source, int index) {
@@ -381,11 +389,22 @@ abstract final class SpeechTextNormalizer {
   static String _tidySpokenText(String value) {
     var text = value;
     text = text.replaceAll(RegExp(r'[ \t]+'), ' ');
-    text = text.replaceAll(RegExp(r'\s+([，。！？；：、,.!?;:）】」』])'), r'$1');
-    text = text.replaceAll(RegExp(r'([（【「『])\s+'), r'$1');
+    text = text.replaceAll(
+      RegExp(
+        r'''[^\p{L}\p{N}\p{M}\s，。！？；：、,.!?;:…'’"“”()（）「」『』【】—-]''',
+        unicode: true,
+      ),
+      '',
+    );
+    text = text.replaceAllMapped(
+      RegExp(r'\s+([，。！？；：、,.!?;:）】」』])'),
+      (m) => m[1]!,
+    );
+    text = text.replaceAllMapped(RegExp(r'([（【「『])\s+'), (m) => m[1]!);
     text = text.replaceAll(RegExp(r'^[,，、；;：:\s]+'), '');
     text = text.replaceAll(RegExp(r'[,，、；;：:\s]+$'), '。');
     text = text.replaceAll(RegExp(r'。{2,}'), '。');
+    text = text.replaceAllMapped(RegExp(r'([！？!?])\s*。'), (m) => m[1]!);
     text = text.trim();
     if (!_hasSpeakableContent(text)) return '';
     final last = String.fromCharCode(_lastRune(text));
@@ -421,11 +440,6 @@ abstract final class SpeechTextNormalizer {
     if (value.isEmpty || value.length > 80) return false;
     return stageDirectionKeywords.any(value.contains) ||
         _emotionForRuneIn(value) != null;
-  }
-
-  static bool _endsWithSpace(StringBuffer buffer) {
-    if (buffer.isEmpty) return false;
-    return String.fromCharCode(_lastRune(buffer.toString())) == ' ';
   }
 
   static int _runeWidth(int rune) => rune > 0xFFFF ? 2 : 1;

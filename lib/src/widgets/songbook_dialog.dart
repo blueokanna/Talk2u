@@ -179,7 +179,7 @@ class _SongbookDialogState extends State<SongbookDialog> {
                         if (!_saving && query.trim().isNotEmpty) {
                           Navigator.pop(
                             context,
-                            CompanionPerformance.named(query.trim()),
+                            CompanionPerformance.recording(query.trim()),
                           );
                         }
                       },
@@ -197,7 +197,7 @@ class _SongbookDialogState extends State<SongbookDialog> {
                             ? null
                             : () => Navigator.pop(
                                 context,
-                                CompanionPerformance.named(_query),
+                                CompanionPerformance.recording(_query),
                               ),
                         label: Text(strings.recordingFindSong),
                       ),

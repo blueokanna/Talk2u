@@ -4,6 +4,15 @@ import 'package:talk2u/src/services/speech_text_normalizer.dart';
 
 void main() {
   group('SpeechTextNormalizer', () {
+    test('sticker, text face, keycap and symbols stay out of speech', () {
+      const visuals =
+          '![抱抱](resource:assets/stickers/hug.png) (づ｡◕‿‿◕｡)づ T_T ^_^ [捂脸] 1️⃣ 🫂 @#';
+      expect(SpeechTextNormalizer.clean(visuals), isEmpty);
+      expect(
+        SpeechTextNormalizer.clean('你考过了 ！！\n\n$visuals\n太好了！！'),
+        '你考过了！太好了！',
+      );
+    });
     test('removes emoji instead of letting the vocoder read them', () {
       final plan = SpeechTextNormalizer.prepare('太棒了😊😊！下次见👋');
 

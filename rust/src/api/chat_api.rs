@@ -121,7 +121,7 @@ fn persist_interrupted_reply(
     store.commit_reply(snapshot, message).map(|_| ())
 }
 
-#[derive(Default, Clone)]
+#[derive(Default)]
 #[flutter_rust_bridge::frb(ignore)]
 pub(crate) struct PartialReply {
     pub(crate) content: String,
@@ -629,7 +629,7 @@ pub async fn send_message(
         let _ = sink.add(ChatStreamEvent::Done);
         return;
     };
-    let snapshot = Mutex::new(None::<Conversation>);
+    let mut snapshot = None;
 
     let done_sent = std::sync::atomic::AtomicBool::new(false);
     let partial = Mutex::new(PartialReply::default());
@@ -644,10 +644,7 @@ pub async fn send_message(
                 thinking_model: &thinking_model,
                 enable_thinking: use_thinking_pipeline,
             },
-            |conversation| {
-                *snapshot.lock().unwrap_or_else(|error| error.into_inner()) =
-                    Some(conversation.clone());
-            },
+            |conversation| snapshot = Some(conversation),
             |event| {
                 partial
                     .lock()
@@ -670,17 +667,13 @@ pub async fn send_message(
             }
         }
         None => {
-            let interrupted = partial
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone();
             // Done means the engine already committed the complete reply and
             // is only extracting facts. Do not replace it with a partial buffer.
             if !done_sent.load(std::sync::atomic::Ordering::Acquire) {
-                let snapshot = snapshot.lock().unwrap_or_else(|error| error.into_inner());
+                let interrupted = partial.into_inner().unwrap_or_else(|error| error.into_inner());
                 if let Err(error) = persist_interrupted_reply(
                     get_conversation_store(),
-                    snapshot.as_ref(),
+                    snapshot.as_deref(),
                     &chat_model,
                     &interrupted.content,
                     &interrupted.thinking,
@@ -734,7 +727,7 @@ pub async fn regenerate_response(
         let _ = sink.add(ChatStreamEvent::Done);
         return;
     };
-    let snapshot = Mutex::new(None::<Conversation>);
+    let mut snapshot = None;
 
     let done_sent = std::sync::atomic::AtomicBool::new(false);
     let partial = Mutex::new(PartialReply::default());
@@ -746,10 +739,7 @@ pub async fn regenerate_response(
             &chat_model,
             &thinking_model,
             use_thinking_pipeline,
-            |conversation| {
-                *snapshot.lock().unwrap_or_else(|error| error.into_inner()) =
-                    Some(conversation.clone());
-            },
+            |conversation| snapshot = Some(conversation),
             |event| {
                 partial
                     .lock()
@@ -772,17 +762,13 @@ pub async fn regenerate_response(
             }
         }
         None => {
-            let interrupted = partial
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone();
             // Done means the engine already committed the complete reply and
             // is only extracting facts. Do not replace it with a partial buffer.
             if !done_sent.load(std::sync::atomic::Ordering::Acquire) {
-                let snapshot = snapshot.lock().unwrap_or_else(|error| error.into_inner());
+                let interrupted = partial.into_inner().unwrap_or_else(|error| error.into_inner());
                 if let Err(error) = persist_interrupted_reply(
                     get_conversation_store(),
-                    snapshot.as_ref(),
+                    snapshot.as_deref(),
                     &chat_model,
                     &interrupted.content,
                     &interrupted.thinking,

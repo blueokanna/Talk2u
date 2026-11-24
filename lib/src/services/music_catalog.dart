@@ -6,26 +6,18 @@ import 'package:talk2u/src/lexicon/companion_lexicon.dart';
 import 'package:talk2u/src/lexicon/song_score.dart';
 
 class CatalogTrack implements SongEntry {
-  const CatalogTrack(
-    this.id,
-    this.name,
-    this.artist,
-    this.preview,
-    this.store, {
-    this.gdSource,
-    this.requestedArtist,
-  });
+  const CatalogTrack(this.id, this.name, this.artist, {this.requestedArtist});
   final int id;
   final String name, artist;
-  final Uri preview, store;
-  final String? gdSource;
   final String? requestedArtist;
+  bool sameSongAs(CatalogTrack other) =>
+      id == other.id || songNameKey(name) == songNameKey(other.name);
+  Uri get store => Uri.https('music.163.com', '/song', {'id': '$id'});
 
   @override
   String title(String language) => '$name · $artist';
 }
 
-/// Only search metadata is read here. Audio previews are streamed by the player.
 class MusicCatalog {
   MusicCatalog({Future<Object?> Function(Uri)? fetch})
     : _fetch = fetch ?? _read;
@@ -41,8 +33,11 @@ class MusicCatalog {
         throw HttpException('Catalog HTTP ${response.statusCode}');
       }
       final bytes = <int>[];
+      final limit = uri.path == '/api/playlist/detail'
+          ? 2 * 1024 * 1024
+          : 512 * 1024;
       await for (final chunk in response) {
-        if (bytes.length + chunk.length > 512 * 1024) {
+        if (bytes.length + chunk.length > limit) {
           throw const FormatException('Catalog response too large');
         }
         bytes.addAll(chunk);
@@ -57,161 +52,112 @@ class MusicCatalog {
     }
   }
 
-  static List<CatalogTrack> _tracks(Object? json) {
-    if (json is! Map || json['results'] is! List) {
-      throw const FormatException('Missing catalog results');
-    }
-    final seen = <int>{};
-    final tracks = <CatalogTrack>[];
-    for (final row in json['results'] as List) {
-      if (row case {
-        'kind': 'song',
-        'trackId': final int id,
-        'trackName': final String title,
-        'artistName': final String artist,
-        'previewUrl': final String audio,
-        'trackViewUrl': final String page,
-      }) {
-        final preview = Uri.tryParse(audio), store = Uri.tryParse(page);
-        if (preview?.scheme == 'https' &&
-            preview!.host.endsWith('.itunes.apple.com') &&
-            store?.scheme == 'https' &&
-            store!.host == 'music.apple.com' &&
-            seen.add(id)) {
-          tracks.add(CatalogTrack(id, title, artist, preview, store));
-        }
-      }
-    }
-    return tracks;
-  }
-
   Future<List<CatalogTrack>> search(String query) async {
     final request = recordingQuery(query);
     final artist = artistKey(request.artist) == 'theweeknd'
         ? 'The Weeknd'
         : request.artist;
-    final title = artistKey(request.title) == 'theweeknd'
-        ? 'The Weeknd'
-        : request.title;
-    final term = '$title $artist'.trim();
-    for (final host in _gdHosts) {
-      try {
-        final rows = await _fetch(
-          Uri.https(host, '/api.php', {
-            'types': 'search',
-            'source': 'netease',
-            'name': term,
-            'count': '12',
-            'pages': '1',
-          }),
-        );
-        if (rows is! List) continue;
-        final tracks = <int, CatalogTrack>{};
-        for (final row in rows.whereType<Map>()) {
-          final id = int.tryParse('${row['id']}');
-          final name = row['name'], artists = row['artist'];
-          if (id == null ||
-              id <= 0 ||
-              name is! String ||
-              artists is! List ||
-              row['source'] != 'netease') {
-            continue;
-          }
-          final names = artists.whereType<String>().toList();
-          bool includes(String value) =>
-              names.any((s) => artistKey(s) == artistKey(value));
-          if (artist.isNotEmpty && !includes(artist)) continue;
-          if (title.isNotEmpty &&
-              recordingTitleAlias(title) != songNameKey(name) &&
-              !(artist.isEmpty && includes(title))) {
-            continue;
-          }
-          final page = Uri.https('music.163.com', '/song', {'id': '$id'});
-          tracks[id] = CatalogTrack(
-            id,
-            name,
-            names.join(' / '),
-            page,
-            page,
-            gdSource: 'netease',
-            requestedArtist: artist.isNotEmpty
-                ? artist
-                : includes(title)
-                ? title
-                : null,
+    final title = switch (artistKey(request.title)) {
+      'theweeknd' => 'The Weeknd',
+      _ when songNameKey(request.title) == 'thatsgirl' => 'That Girl',
+      _ => request.title,
+    };
+    Future<List<CatalogTrack>> lookup(String title, String artist) async {
+      for (final host in _gdHosts) {
+        try {
+          final rows = await _fetch(
+            Uri.https(host, '/api.php', {
+              'types': 'search',
+              'source': 'netease',
+              'name': '$title $artist'.trim(),
+              'count': '12',
+              'pages': '1',
+            }),
           );
+          if (rows is! List) continue;
+          final tracks = <int, CatalogTrack>{};
+          for (final row in rows.whereType<Map>()) {
+            final id = int.tryParse('${row['id']}');
+            final name = row['name'], artists = row['artist'];
+            if (id == null ||
+                id <= 0 ||
+                name is! String ||
+                artists is! List ||
+                row['source'] != 'netease') {
+              continue;
+            }
+            final names = artists.whereType<String>().toList();
+            bool includes(String value) =>
+                names.any((s) => artistKey(s) == artistKey(value));
+            if (artist.isNotEmpty && !includes(artist)) continue;
+            if (title.isNotEmpty &&
+                recordingTitleAlias(title) != songNameKey(name) &&
+                !(artist.isEmpty && includes(title))) {
+              continue;
+            }
+            tracks[id] = CatalogTrack(
+              id,
+              name,
+              names.join(' / '),
+              requestedArtist: artist.isNotEmpty
+                  ? artist
+                  : includes(title)
+                  ? title
+                  : null,
+            );
+          }
+          if (tracks.isNotEmpty) return tracks.values.toList();
+        } on Exception {
+          continue;
         }
-        if (tracks.isNotEmpty) return tracks.values.toList();
-      } on Exception {
-        continue;
+      }
+      return [];
+    }
+
+    final results = await lookup(title, artist);
+    if (results.isEmpty && title.isNotEmpty && artist.isNotEmpty) {
+      return lookup(query, '');
+    }
+    return results;
+  }
+
+  Future<Duration> duration(CatalogTrack track) async {
+    final detail = await _fetch(
+      Uri.https('music.163.com', '/api/song/detail/', {'ids': '[${track.id}]'}),
+    );
+    if (detail case {'songs': final List rows}) {
+      for (final row in rows) {
+        if (row case {
+          'id': final int id,
+          'duration': final int ms,
+        } when id == track.id && ms > 0) {
+          return Duration(milliseconds: ms);
+        }
       }
     }
-    return searchPreviews(query);
+    throw const FormatException('Missing full track duration');
   }
 
-  Future<List<CatalogTrack>> searchPreviews(
-    String query, {
-    bool literalTitleFallback = true,
-  }) async {
-    final request = recordingQuery(query);
-    final artist = artistKey(request.artist) == 'theweeknd'
-        ? 'The Weeknd'
-        : request.artist;
-    final title = artistKey(request.title) == 'theweeknd'
-        ? 'The Weeknd'
-        : request.title;
-    Future<List<CatalogTrack>> lookup(String term) async => _tracks(
-      await _fetch(
-        Uri.https('itunes.apple.com', '/search', {
-          'term': term,
-          'media': 'music',
-          'entity': 'song',
-          'limit': '20',
-        }),
-      ),
-    );
-    final results = await lookup('$title $artist'.trim());
-    final titleKey = songNameKey(title);
-    List<CatalogTrack> select(List<CatalogTrack> rows, String key) =>
-        rows.where((track) {
-          final artistMatches =
-              artist.isEmpty || artistKey(track.artist) == artistKey(artist);
-          return artistMatches &&
-              (key.isEmpty ||
-                  songNameKey(track.name) == key ||
-                  artist.isEmpty &&
-                      artistKey(track.artist) == artistKey(title));
-        }).toList();
-    final exact = select(results, titleKey);
-    if (exact.isNotEmpty) return exact;
-    if (titleKey == 'thatsgirl') {
-      return select(await lookup('That Girl $artist'.trim()), 'thatgirl');
-    }
-    // A title/artist separator can also be part of the song's actual name.
-    if (literalTitleFallback && artist.isNotEmpty && title.isNotEmpty) {
-      return (await lookup(
-        query,
-      )).where((t) => songNameKey(t.name) == songNameKey(query)).toList();
-    }
-    return [];
-  }
-
-  /// Resolve immediately before playback because the CDN signs expiring URLs.
-  Future<Uri> playbackUrl(CatalogTrack track) async {
-    if (track.gdSource == null) return track.preview;
+  Future<Uri> playbackUrl(CatalogTrack track, {Uri? failedUrl}) async {
     for (final host in _gdHosts) {
       try {
         final row = await _fetch(
           Uri.https(host, '/api.php', {
             'types': 'url',
-            'source': track.gdSource!,
+            'source': 'netease',
             'id': '${track.id}',
             'br': '320',
           }),
         );
-        if (row is! Map || row['url'] is! String) continue;
+        if (row is! Map ||
+            row['url'] is! String ||
+            row['freeTrialInfo'] != null ||
+            row['trial'] == true) {
+          continue;
+        }
         final url = Uri.tryParse(row['url'] as String);
         if (url != null &&
+            url != failedUrl &&
             url.scheme == 'https' &&
             url.userInfo.isEmpty &&
             !url.hasPort &&
@@ -223,27 +169,35 @@ class MusicCatalog {
         continue;
       }
     }
-    throw const FormatException('No playable GD Studio audio URL');
+    throw const FormatException('No full track URL');
   }
 
   Future<List<CatalogTrack>> popular() async {
-    final feed = await _fetch(
-      Uri.https('itunes.apple.com', '/us/rss/topsongs/limit=10/json'),
+    // The chart supplies song identities only. Resolve audio by recording ID.
+    final data = await _fetch(
+      Uri.https('music.163.com', '/api/playlist/detail', {
+        'id': '3778678',
+        'n': '12',
+      }),
     );
-    if (feed case {'feed': {'entry': final List entries}}) {
-      final ids = <int>[];
-      for (final entry in entries) {
-        if (entry case {'id': {'attributes': {'im:id': final String value}}}) {
-          final id = int.tryParse(value);
-          if (id != null) ids.add(id);
-        }
-      }
-      if (ids.isEmpty) return [];
-      return _tracks(
-        await _fetch(
-          Uri.https('itunes.apple.com', '/lookup', {'id': ids.join(',')}),
-        ),
-      );
+    if (data case {'result': {'tracks': final List rows}}) {
+      return [
+        for (final row in rows.take(12))
+          if (row case {
+            'id': final int id,
+            'name': final String name,
+            'artists': final List artists,
+          })
+            CatalogTrack(
+              id,
+              name,
+              artists
+                  .whereType<Map>()
+                  .map((a) => a['name'])
+                  .whereType<String>()
+                  .join(' / '),
+            ),
+      ];
     }
     throw const FormatException('Missing music chart');
   }

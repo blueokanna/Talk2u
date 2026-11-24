@@ -10,6 +10,7 @@ use super::streaming_handler::StreamingHandler;
 use crate::is_cjk_char;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
 const REASONING_TIMEOUT_SECS: u64 = 90;
 const DISTILLATION_TIMEOUT_SECS: u64 = 120;
@@ -603,11 +604,8 @@ impl ChatEngine {
         user_content: &str,
         enhanced_messages: &mut Vec<Message>,
     ) {
-        let search_results = self
-            .knowledge_store
-            .search_facts(conversation_id, user_content, 10);
-
         let all_facts = self.knowledge_store.get_all_facts(conversation_id);
+        let search_results = KnowledgeStore::search_facts(&all_facts, user_content, 10);
         let active_topics = MemoryEngine::extract_active_topics_from_text(user_content);
 
         let identity_facts: Vec<_> = all_facts
@@ -1326,7 +1324,16 @@ impl ChatEngine {
             if index > 0 && system_token_budget + message_tokens > MAX_SYSTEM_TOKENS {
                 break;
             }
-            enhanced_messages.push(msg.clone());
+            let mut persona = msg.clone();
+            if persona
+                .content
+                .starts_with("你是 Talk2U 的毛毛，一个喜欢收集有趣歌词")
+            {
+                persona.content = persona
+                    .content
+                    .replacen("Talk2U 的毛毛", "Talk2U 的大肥鱼", 1);
+            }
+            enhanced_messages.push(persona);
             system_token_budget += message_tokens;
         }
 
@@ -1813,7 +1820,7 @@ impl ChatEngine {
     pub(crate) async fn send_message_with_snapshot(
         &self,
         request: SendMessageRequest<'_>,
-        on_snapshot: impl Fn(&Conversation),
+        on_snapshot: impl FnOnce(Arc<Conversation>),
         on_event: impl Fn(ChatStreamEvent),
     ) -> Result<(), ChatError> {
         let SendMessageRequest {
@@ -1835,10 +1842,8 @@ impl ChatEngine {
             timestamp: crate::api::clock::now_millis(),
             message_type: message_type.clone(),
         };
-        let conv = self
-            .conversation_store
-            .add_user_turn(conversation_id, user_msg)?;
-        on_snapshot(&conv);
+        let conv = Arc::new(self.conversation_store.add_user_turn(conversation_id, user_msg)?);
+        on_snapshot(Arc::clone(&conv));
         let (full_content, full_thinking) = self
             .generate_reply(
                 ReplyGeneration {
@@ -1915,11 +1920,11 @@ impl ChatEngine {
         chat_model: &str,
         thinking_model: &str,
         enable_thinking: bool,
-        on_snapshot: impl Fn(&Conversation),
+        on_snapshot: impl FnOnce(Arc<Conversation>),
         on_event: impl Fn(ChatStreamEvent),
     ) -> Result<(), ChatError> {
-        let conv = self.conversation_store.load_conversation(conversation_id)?;
-        on_snapshot(&conv);
+        let conv = Arc::new(self.conversation_store.load_conversation(conversation_id)?);
+        on_snapshot(Arc::clone(&conv));
 
         let last_user_index = conv
             .messages
@@ -1928,7 +1933,7 @@ impl ChatEngine {
             .ok_or_else(|| ChatError::ValidationError {
                 message: "No user message found to regenerate from".to_string(),
             })?;
-        let user_content = conv.messages[last_user_index].content.clone();
+        let user_content = conv.messages[last_user_index].content.as_str();
         if user_content.trim().is_empty() {
             return Err(ChatError::ValidationError {
                 message: "No user message found to regenerate from".to_string(),
@@ -1938,26 +1943,25 @@ impl ChatEngine {
         let previous_assistant = conv.messages[last_user_index + 1..]
             .iter()
             .rev()
-            .find(|m| m.role == MessageRole::Assistant)
-            .cloned();
+            .find(|m| m.role == MessageRole::Assistant);
         // The rejected answer must not be part of the prompt context. Keeping
         // it around is what made "regenerate" paraphrase the old reply; a
         // textual "don't repeat" hint cannot fully undo that priming. Durable
         // system blocks appended after the user turn are preserved.
         let prompt_conversation = Self::regeneration_context(&conv, last_user_index);
 
-        let message_type = Self::detect_message_type(&user_content);
+        let message_type = Self::detect_message_type(user_content);
         let (full_content, full_thinking) = self
             .generate_reply(
                 ReplyGeneration {
                     conversation_id,
                     conversation: &prompt_conversation,
-                    user_content: &user_content,
+                    user_content,
                     message_type: &message_type,
                     chat_model,
                     thinking_model,
                     enable_thinking,
-                    previous_reply: previous_assistant.as_ref().map(|m| m.content.as_str()),
+                    previous_reply: previous_assistant.map(|m| m.content.as_str()),
                     sampling: SamplingProfile::fresh_regeneration(),
                 },
                 &on_event,
@@ -2347,6 +2351,32 @@ mod tests {
         assert!(matches!(&events[0], ChatStreamEvent::RetryReset));
         assert!(matches!(&events[1], ChatStreamEvent::ThinkingDelta(_)));
         assert!(matches!(&events[2], ChatStreamEvent::ContentDelta(_)));
+    }
+
+    #[test]
+    fn legacy_default_rename_only_changes_the_outgoing_persona() {
+        let store = ConversationStore::new("unused");
+        let mut conv = store.create_conversation();
+        for (source, outgoing) in [
+            (
+                "你是 Talk2U 的毛毛，一个喜欢收集有趣歌词的伙伴。",
+                "你是 Talk2U 的大肥鱼，一个喜欢收集有趣歌词的伙伴。",
+            ),
+            ("你是 DeepSeek。", "你是 DeepSeek。"),
+            ("你是自定义角色毛毛。", "你是自定义角色毛毛。"),
+        ] {
+            conv.messages = vec![
+                make_message(MessageRole::System, source),
+                make_message(MessageRole::User, "我的小名叫毛毛。"),
+            ];
+            let enhanced =
+                ChatEngine::build_context_enhanced_messages(&conv, "我的小名叫毛毛。", &[]);
+            let body = ChatEngine::build_request_body(&enhanced, "test-model", false);
+            let turns = body["messages"].as_array().unwrap();
+            assert!(turns[0]["content"].as_str().unwrap().contains(outgoing));
+            assert_eq!(turns.last().unwrap()["content"], "我的小名叫毛毛。");
+            assert_eq!(conv.messages[0].content, source);
+        }
     }
 
     #[test]

@@ -10,7 +10,11 @@ class CatalogPreview {
   final _ended = Completer<void>();
   Future<void>? _closing;
 
-  Future<void> play(Uri url, void Function() started) async {
+  Future<void> play(
+    Uri url,
+    Duration fullDuration,
+    void Function() started,
+  ) async {
     final subscription = _player.onPlayerComplete.listen(
       (_) => _finish(),
       onError: (Object error, StackTrace stack) {
@@ -22,6 +26,17 @@ class CatalogPreview {
           .setSource(UrlSource(url.toString()))
           .timeout(const Duration(seconds: 20));
       if (_ended.isCompleted) return;
+      final duration = await _player.getDuration();
+      if (_ended.isCompleted) return;
+      // Allow encoder padding and player rounding, including on short songs.
+      final toleranceMs = (fullDuration.inMilliseconds ~/ 100).clamp(1, 1500);
+      if (fullDuration <= Duration.zero ||
+          duration == null ||
+          (duration - fullDuration).inMilliseconds.abs() > toleranceMs) {
+        throw const FormatException(
+          'Media duration differs from the full recording',
+        );
+      }
       await _player.resume();
       if (!_ended.isCompleted) started();
       await _ended.future;

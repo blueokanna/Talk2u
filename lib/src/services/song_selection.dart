@@ -27,20 +27,26 @@ Future<SongSelection?> selectSong(
     return null;
   }
   final query = request.title;
+  final next = request == CompanionPerformance.next;
   bool rotate(String artist) =>
       query == null ||
       recordingQuery(query).title.isEmpty ||
       artistKey(query) == artistKey(artist);
-  if (query == null && previous != null && previous.queue.isNotEmpty) {
+  if (next && previous != null && previous.queue.isNotEmpty) {
     final available = library.tracks.map((t) => t.id).toSet();
     final queue = previous.queue
         .where((t) => t is! RecordedTrack || available.contains(t.id))
         .toList();
-    if (queue.isNotEmpty) {
-      return (
-        song: queue[(queue.indexOf(previous.song) + 1) % queue.length],
-        queue: queue,
-      );
+    final index = queue.indexOf(previous.song);
+    for (var offset = 1; offset <= queue.length; offset++) {
+      final candidate = queue[(index + offset) % queue.length];
+      if (candidate == last) continue;
+      if (candidate is CatalogTrack &&
+          last is CatalogTrack &&
+          candidate.sameSongAs(last)) {
+        continue;
+      }
+      return (song: candidate, queue: queue);
     }
   }
   SongSelection shuffled<T extends SongEntry>(
@@ -52,40 +58,51 @@ Future<SongSelection?> selectSong(
     return (song: queue.first, queue: queue);
   }
 
-  final local = library.matching(query);
+  final local = library
+      .matching(query)
+      .where((track) => !next || last is! RecordedTrack || track.id != last.id)
+      .toList();
   if (local.isNotEmpty) {
     if (rotate(local.first.artist)) {
       return shuffled(local, (t) => last is RecordedTrack && t.id == last.id);
     }
     return (song: local.first, queue: const <SongEntry>[]);
   }
-  final score = query == null
-      ? book.next(last is SongScore ? last : null)
-      : book.named(query);
-  if (score != null) return (song: score, queue: const <SongEntry>[]);
-  final queue = query == null
+  if (request.kind == PerformanceKind.song || next && last is SongScore) {
+    final score = query == null
+        ? book.next(last is SongScore ? last : null)
+        : book.named(query);
+    if (score != null) return (song: score, queue: const <SongEntry>[]);
+  }
+  if (next && last is CatalogTrack) {
+    final artist = last.requestedArtist ?? last.artist.split(' / ').first;
+    final related = (await catalog.search(
+      'music by $artist',
+    )).where((track) => !track.sameSongAs(last)).toList();
+    if (related.isNotEmpty) return shuffled(related, (_) => false);
+  }
+  final results = query == null
       ? await catalog.popular()
       : await catalog.search(query);
+  final queue = next && last is CatalogTrack
+      ? results.where((track) => !track.sameSongAs(last)).toList()
+      : results;
   if (queue.isEmpty) return null;
   if (rotate(queue.first.requestedArtist ?? queue.first.artist)) {
-    return shuffled(
-      queue,
-      (t) =>
-          last is CatalogTrack &&
-          t.id == last.id &&
-          t.gdSource == last.gdSource,
-    );
+    return shuffled(queue, (t) => last is CatalogTrack && t.id == last.id);
   }
-  return (song: queue.first, queue: const <SongEntry>[]);
+  return (song: queue.first, queue: queue);
 }
 
 /// Keep the queue and the caption tied to the track the player actually starts.
 Future<void> playCatalogSelection(
   SongSelection selection, {
   required bool replay,
+  CatalogTrack? exclude,
   required MusicCatalog catalog,
   required bool Function() current,
-  required Future<void> Function(CatalogTrack, Uri, void Function()) play,
+  required Future<void> Function(CatalogTrack, Uri, Duration, void Function())
+  play,
   required void Function(SongSelection) started,
 }) async {
   final first = selection.song as CatalogTrack;
@@ -101,13 +118,15 @@ Future<void> playCatalogSelection(
     if (!current()) return true;
     var playing = false;
     Uri? attemptedUrl;
+    Duration? duration;
     for (var attempt = 0; attempt < 2 && current(); attempt++) {
       try {
-        final url = await catalog.playbackUrl(track);
+        duration ??= await catalog.duration(track);
         if (!current()) return true;
-        if (url == attemptedUrl) break;
+        final url = await catalog.playbackUrl(track, failedUrl: attemptedUrl);
+        if (!current()) return true;
         attemptedUrl = url;
-        await play(track, url, () {
+        await play(track, url, duration, () {
           if (!current()) return;
           playing = true;
           started((song: track, queue: tracks));
@@ -117,30 +136,16 @@ Future<void> playCatalogSelection(
         if (playing) rethrow;
         failure = error;
         // Only a GD audio URL that reached the player can need refreshing.
-        if (attemptedUrl == null || track.gdSource == null) break;
+        if (attemptedUrl == null) break;
       }
     }
     return !current();
   }
 
-  for (final track in candidates.take(3)) {
+  for (final track in candidates) {
+    if (exclude != null && track.sameSongAs(exclude)) continue;
     if (await attempt(track, queue)) return;
     queue.remove(track);
-  }
-  if (first.gdSource != null && current()) {
-    final anyByArtist = !replay && selection.queue.isNotEmpty;
-    final artist = first.requestedArtist ?? first.artist.split(' / ').first;
-    final previews = await catalog.searchPreviews(
-      anyByArtist ? 'music by $artist' : '${first.name} by $artist',
-      literalTitleFallback: false,
-    );
-    for (final track in previews.take(3)) {
-      final nextQueue = anyByArtist
-          ? previews
-          : [...selection.queue.whereType<CatalogTrack>()];
-      if (replay && index >= 0) nextQueue[index] = track;
-      if (await attempt(track, nextQueue)) return;
-    }
   }
   if (current()) throw failure ?? const FormatException('No playable track');
 }

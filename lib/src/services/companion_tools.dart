@@ -27,15 +27,17 @@ Future<CompanionPerformance?> resolveCompanionTool(
       final artist = (object['artist'] as String? ?? '').trim();
       final title = (object['title'] as String? ?? '').trim();
       if (artist.length > 100 || title.length > 160) return null;
-      if (artist.isEmpty && title.isEmpty) return CompanionPerformance.song;
-      return CompanionPerformance.named(
+      if (artist.isEmpty && title.isEmpty) {
+        return const CompanionPerformance.recording();
+      }
+      return CompanionPerformance.recording(
         artist.isEmpty
             ? title
             : '${title.isEmpty ? 'music' : title} by $artist',
       );
     }
     return switch (object['tool']) {
-      'next' => CompanionPerformance.song,
+      'next' => CompanionPerformance.next,
       'replay' => CompanionPerformance.replay,
       'stop' => CompanionPerformance.stop,
       'dance' => CompanionPerformance.dance,

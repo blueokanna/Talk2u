@@ -245,7 +245,7 @@ void main() {
         null,
       ]);
       expect(choices.skip(3), [
-        CompanionPerformance.song,
+        CompanionPerformance.next,
         CompanionPerformance.replay,
       ]);
       expect(sent, isEmpty);
