@@ -12,12 +12,14 @@ class CameraFacePosition {
     required this.centerY,
     this.area,
     this.smile,
+    this.sadness,
   });
 
   final double centerX;
   final double centerY;
   final double? area;
   final double? smile;
+  final double? sadness;
 
   static CameraFacePosition? _parse(Object? value) {
     if (value is! Map) return null;
@@ -29,6 +31,7 @@ class CameraFacePosition {
       centerY: y.toDouble().clamp(0.0, 1.0),
       area: _unit(value['area']),
       smile: _unit(value['smile']),
+      sadness: _unit(value['sadness']),
     );
   }
 }

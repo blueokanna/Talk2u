@@ -1,6 +1,11 @@
 package com.blue.talk2u
 
 import android.media.Image
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import java.util.concurrent.Executors
 import android.media.ImageReader
 import android.os.SystemClock
 import com.google.mlkit.vision.common.InputImage
@@ -9,6 +14,7 @@ import com.google.mlkit.vision.face.FaceDetectorOptions
 
 /** Accessed on the main looper. ML Kit schedules inference on its own executor. */
 internal class FaceFrameAnalyzer(
+    context: Context,
     private val reader: ImageReader,
     private val rotation: () -> Int,
     private val onFrame: (Int, Map<String, Double>?, Double) -> Unit,
@@ -16,11 +22,27 @@ internal class FaceFrameAnalyzer(
 ) {
     private val detector = FaceDetection.getClient(FaceDetectorOptions.Builder()
         .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
-        .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
         .build())
     private var busy = false
     private var closed = false
     private var nextFrameAt = 0L
+    private val worker = Executors.newSingleThreadExecutor()
+    private val main = Handler(Looper.getMainLooper())
+    private val pixels = FloatArray(4096)
+    private var handle = 0L // Accessed on the worker only
+    private var ready = false
+
+    init {
+        worker.execute {
+            try {
+                handle = FerPlus.load(context)
+                main.post { ready = true }
+            } catch (error: Throwable) {
+                Log.e("Talk2UFerPlus", "Model initialization failed", error)
+                main.post { if (!closed) onFailure() }
+            }
+        }
+    }
 
     fun analyze() {
         if (closed) return
@@ -31,7 +53,7 @@ internal class FaceFrameAnalyzer(
             return
         } ?: return
         val started = SystemClock.elapsedRealtime()
-        if (busy || started < nextFrameAt) { frame.close(); return }
+        if (!ready || busy || started < nextFrameAt) { frame.close(); return }
         busy = true
         try {
             val angle = rotation()
@@ -40,6 +62,7 @@ internal class FaceFrameAnalyzer(
             val height = (if (sideways) frame.width else frame.height).toDouble()
             val brightness = sampleLuma(frame)
             detector.process(InputImage.fromMediaImage(frame, angle)).addOnCompleteListener { task ->
+                var queued = false
                 try {
                     if (!closed && task.isSuccessful) {
                         if (rotation() != angle) return@addOnCompleteListener
@@ -48,16 +71,31 @@ internal class FaceFrameAnalyzer(
                         val position = primary?.let { face ->
                             val box = face.boundingBox
                             mirroredFace(box.left / width, box.top / height, box.right / width, box.bottom / height,
-                                0, face.smilingProbability)
+                                0)
                         }
-                        onFrame(faces.size, position, brightness)
+                        if (position != null) {
+                            FerPlus.sample(frame, primary.boundingBox, angle, pixels)
+                            val count = faces.size
+                            worker.execute {
+                                val result = runCatching { FerPlus.predict(handle, pixels) }
+                                main.post {
+                                    try {
+                                        if (!closed && rotation() == angle) result.fold({ scores ->
+                                            onFrame(count, position + mapOf("smile" to scores[1].toDouble(),
+                                                "sadness" to scores[3].toDouble()), brightness)
+                                        }, { onFailure() })
+                                    } finally { finishFrame(started) }
+                                }
+                            }
+                            queued = true
+                        } else onFrame(faces.size, null, brightness)
                     } else if (!closed) onFailure()
+                } catch (error: RuntimeException) {
+                    Log.w("Talk2UFerPlus", "Camera frame analysis failed", error)
+                    if (!closed) onFailure()
                 } finally {
                     frame.close()
-                    busy = false
-                    val latency = SystemClock.elapsedRealtime() - started
-                    nextFrameAt = started + (latency * 3).coerceIn(200L, 1200L)
-                    if (closed) release()
+                    if (!queued) finishFrame(started)
                 }
             }
         } catch (_: RuntimeException) {
@@ -65,6 +103,12 @@ internal class FaceFrameAnalyzer(
             busy = false
             onFailure()
         }
+    }
+
+    private fun finishFrame(started: Long) {
+        busy = false
+        nextFrameAt = started + ((SystemClock.elapsedRealtime() - started) * 3).coerceIn(200L, 1200L)
+        if (closed) release()
     }
 
     // 64 luma samples from the camera's existing Y plane. Exposure belongs to
@@ -82,12 +126,15 @@ internal class FaceFrameAnalyzer(
     }
 
     fun close() {
+        if (closed) return
         closed = true
         reader.setOnImageAvailableListener(null, null)
         if (!busy) release()
     }
 
     private fun release() {
+        worker.execute { if (handle != 0L) FerPlus.close(handle) }
+        worker.shutdown()
         detector.close()
         reader.close()
     }

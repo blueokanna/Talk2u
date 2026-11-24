@@ -1,7 +1,7 @@
 name: talk2u
 description: "On-device character chat with Live2D, MOSS speech synthesis and Qwen3 on the Qualcomm NPU."
 publish_to: 'none'
-version: 1.0.1+1
+version: 1.0.2+1
 
 environment:
   sdk: ^3.11.0

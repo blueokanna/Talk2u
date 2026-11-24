@@ -58,7 +58,9 @@ class Talk2UApp extends StatelessWidget {
       child: MultiProvider(
         providers: [
           ChangeNotifierProvider.value(value: preferences),
-          ChangeNotifierProvider(create: (_) => ChatState()),
+          ChangeNotifierProvider(
+            create: (_) => ChatState(preferences: preferences),
+          ),
         ],
         child: Consumer<UiPreferences>(
           builder: (context, preferences, _) => MaterialApp(

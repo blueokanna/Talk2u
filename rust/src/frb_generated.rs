@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 598569301;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 742115634;
 
 // Section: executor
 
@@ -913,6 +913,7 @@ fn wire__crate__api__chat_api__regenerate_response_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_conversation_id = <String>::sse_decode(&mut deserializer);
             let api_provider_id = <String>::sse_decode(&mut deserializer);
+            let api_runtime_context = <Option<String>>::sse_decode(&mut deserializer);
             let api_model = <String>::sse_decode(&mut deserializer);
             let api_enable_thinking = <bool>::sse_decode(&mut deserializer);
             let api_sink = <StreamSink<
@@ -927,6 +928,7 @@ fn wire__crate__api__chat_api__regenerate_response_impl(
                             crate::api::chat_api::regenerate_response(
                                 api_conversation_id,
                                 api_provider_id,
+                                api_runtime_context,
                                 api_model,
                                 api_enable_thinking,
                                 api_sink,
@@ -1046,6 +1048,45 @@ fn wire__crate__api__chat_api__save_settings_impl(
         },
     )
 }
+fn wire__crate__api__chat_api__save_tool_turn_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "save_tool_turn",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_conversation_id = <String>::sse_decode(&mut deserializer);
+            let api_request = <String>::sse_decode(&mut deserializer);
+            let api_result = <String>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Ok::<_, ()>(crate::api::chat_api::save_tool_turn(
+                        api_conversation_id,
+                        api_request,
+                        api_result,
+                    ))?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__chat_api__search_memories_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1112,6 +1153,7 @@ fn wire__crate__api__chat_api__send_message_impl(
             let api_provider_id = <String>::sse_decode(&mut deserializer);
             let api_model = <String>::sse_decode(&mut deserializer);
             let api_enable_thinking = <bool>::sse_decode(&mut deserializer);
+            let api_runtime_context = <Option<String>>::sse_decode(&mut deserializer);
             let api_sink = <StreamSink<
                 crate::api::data_models::ChatStreamEvent,
                 flutter_rust_bridge::for_generated::SseCodec,
@@ -1127,6 +1169,7 @@ fn wire__crate__api__chat_api__send_message_impl(
                                 api_provider_id,
                                 api_model,
                                 api_enable_thinking,
+                                api_runtime_context,
                                 api_sink,
                             )
                             .await;
@@ -1960,25 +2003,26 @@ fn pde_ffi_dispatcher_primary_impl(
             wire__crate__api__chat_api__rollback_to_message_impl(port, ptr, rust_vec_len, data_len)
         }
         28 => wire__crate__api__chat_api__save_settings_impl(port, ptr, rust_vec_len, data_len),
-        29 => wire__crate__api__chat_api__search_memories_impl(port, ptr, rust_vec_len, data_len),
-        30 => wire__crate__api__chat_api__send_message_impl(port, ptr, rust_vec_len, data_len),
-        31 => wire__crate__api__chat_api__set_api_key_impl(port, ptr, rust_vec_len, data_len),
-        32 => {
+        29 => wire__crate__api__chat_api__save_tool_turn_impl(port, ptr, rust_vec_len, data_len),
+        30 => wire__crate__api__chat_api__search_memories_impl(port, ptr, rust_vec_len, data_len),
+        31 => wire__crate__api__chat_api__send_message_impl(port, ptr, rust_vec_len, data_len),
+        32 => wire__crate__api__chat_api__set_api_key_impl(port, ptr, rust_vec_len, data_len),
+        33 => {
             wire__crate__api__chat_api__set_dialogue_style_impl(port, ptr, rust_vec_len, data_len)
         }
-        33 => wire__crate__api__chat_api__should_summarize_memory_impl(
+        34 => wire__crate__api__chat_api__should_summarize_memory_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        34 => wire__crate__api__chat_api__trigger_memory_summarize_impl(
+        35 => wire__crate__api__chat_api__trigger_memory_summarize_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        35 => wire__crate__api__chat_api__validate_api_key_impl(port, ptr, rust_vec_len, data_len),
+        36 => wire__crate__api__chat_api__validate_api_key_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

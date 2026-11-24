@@ -28,6 +28,7 @@ add_library(
     SHARED
     MossTTSNativeLibs.cpp
     MossTtsQnnSession.cpp
+    FerPlus.cpp
     SentencePieceTokenizer.cpp
 )
 target_compile_features(moss PRIVATE cxx_std_20)

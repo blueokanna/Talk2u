@@ -5,6 +5,8 @@ import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.service.wallpaper.WallpaperService
@@ -12,6 +14,7 @@ import android.util.AtomicFile
 import android.util.Log
 import android.view.MotionEvent
 import android.view.SurfaceHolder
+import android.view.Display
 import java.io.File
 
 class CompanionWallpaper : WallpaperService() {
@@ -53,12 +56,28 @@ class CompanionWallpaper : WallpaperService() {
         private var height = 0
         private var showing = false
         private val textures = Live2dTextures(this@CompanionWallpaper, 2048)
+        private val targetDisplay by lazy {
+            if (Build.VERSION.SDK_INT >= 30) displayContext?.display
+            else getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        }
+        private var nextFrameNs = 0L
+        private var refreshCheckNs = 0L
+        private var periodNs = 16_666_667L
         private val frame = object : Runnable {
             override fun run() {
                 if (handle == 0L || owner !== this@AvatarEngine) return
                 try {
                     Live2dNativeBridge.nativeDrawFrame(handle)
-                    render.postDelayed(this, 40)
+                    // The system preview can withhold app vsync callbacks from the
+                    // wallpaper process. Its Vulkan FIFO swapchain still obeys vsync.
+                    val now = System.nanoTime()
+                    if (now >= refreshCheckNs) {
+                        val hz = targetDisplay?.refreshRate?.takeIf { it.isFinite() && it > 0 } ?: 60f
+                        periodNs = (1_000_000_000.0 / hz).toLong()
+                        refreshCheckNs = now + 1_000_000_000L
+                    }
+                    nextFrameNs = maxOf(nextFrameNs + periodNs, now)
+                    render.postDelayed(this, (nextFrameNs - now + 999_999L) / 1_000_000L)
                 } catch (e: RuntimeException) { Log.w("Talk2UWallpaper", "Frame failed", e); release() }
             }
         }
@@ -88,7 +107,9 @@ class CompanionWallpaper : WallpaperService() {
                 handle = Live2dNativeBridge.nativeCreate(assets, path, resourceRoot(this@CompanionWallpaper, path), 0xff202934.toInt())
                 Live2dNativeBridge.nativePrepare(handle)
                 Live2dNativeBridge.nativeSurfaceCreated(handle, surface, width, height, textures)
-                render.post(frame)
+                nextFrameNs = System.nanoTime()
+                refreshCheckNs = 0L
+                frame.run()
             } catch (e: RuntimeException) { Log.w("Talk2UWallpaper", "Surface setup failed", e); release() }
         }
         private fun release() {

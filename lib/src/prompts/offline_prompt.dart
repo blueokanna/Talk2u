@@ -32,6 +32,7 @@ import 'package:talk2u/src/services/offline_llm_service.dart';
 ({List<OfflineChatMessage> messages, int maxOutputTokens}) buildOfflinePrompt(
   List<Message> history, {
   String? avoidRepeat,
+  String? runtimeContext,
   Iterable<String> memories = const [],
 }) {
   const budget = OfflineLlmService.contextSize - 1024 - 128;
@@ -46,6 +47,11 @@ import 'package:talk2u/src/services/offline_llm_service.dart';
         );
   var remaining = budget - (rewrite?.tokens ?? 0);
   final messages = <OfflineChatMessage>[];
+  if (runtimeContext != null) {
+    final context = _fit(runtimeContext, 192);
+    messages.add(OfflineChatMessage(role: 'system', content: context.text));
+    remaining -= context.tokens;
+  }
   for (final message in history) {
     if (message.role != MessageRole.system) continue;
     // Leave room for the user's answer and the question that prompted it.

@@ -7,20 +7,21 @@ export 'package:talk2u/src/lexicon/companion_lexicon.dart'
 
 enum AvatarTouch { head, body, chest, pelvis, hand, leg, foot }
 
-enum CompanionSignal { arrival, smile, closer, dim }
+enum CompanionSignal { arrival, smile, closer, dim, concern }
 
 /// Latch sustained changes. A missed detection between frames is common on a
 /// moving phone and should never turn into a second greeting.
 class CompanionAttention {
   int? _firstSeen, _absentSince, _lastReaction;
   bool _present = false, _smiling = false, _near = false, _dark = false;
+  bool _concerned = false;
   CompanionSignal? _candidate;
   int _candidateSince = 0;
 
   CompanionSignal? observe(CameraObservationState state) {
     if (!state.isObserving) {
       _firstSeen = _absentSince = _lastReaction = null;
-      _present = _near = _smiling = _dark = false;
+      _present = _near = _smiling = _dark = _concerned = false;
       _candidate = null;
       return null;
     }
@@ -32,16 +33,21 @@ class CompanionAttention {
     if (face == null) {
       _firstSeen = null;
       _absentSince ??= now;
-      if (now - _absentSince! >= 2400) _present = _near = _smiling = false;
+      if (now - _absentSince! >= 2400) {
+        _present = _near = _smiling = _concerned = false;
+      }
     } else {
       _absentSince = null;
       _firstSeen ??= now;
       if ((face.smile ?? 0) < .45) _smiling = false;
+      if ((face.sadness ?? 0) < .45) _concerned = false;
       if ((face.area ?? 0) < .16) _near = false;
       if (!_present) {
         if (now - _firstSeen! >= 500) signal = CompanionSignal.arrival;
       } else if (!_smiling && (face.smile ?? 0) >= .82) {
         signal = CompanionSignal.smile;
+      } else if (!_concerned && (face.sadness ?? 0) >= .85) {
+        signal = CompanionSignal.concern;
       } else if (!_near && (face.area ?? 0) >= .25) {
         signal = CompanionSignal.closer;
       }
@@ -54,7 +60,9 @@ class CompanionAttention {
       _candidateSince = now;
     }
     if (signal == null ||
-        (signal != CompanionSignal.arrival && now - _candidateSince < 500)) {
+        (signal != CompanionSignal.arrival &&
+            now - _candidateSince <
+                (signal == CompanionSignal.concern ? 1800 : 500))) {
       return null;
     }
     switch (signal) {
@@ -63,6 +71,8 @@ class CompanionAttention {
         _near = (face?.area ?? 0) >= .25;
       case CompanionSignal.smile:
         _smiling = true;
+      case CompanionSignal.concern:
+        _concerned = true;
       case CompanionSignal.closer:
         _near = true;
       case CompanionSignal.dim:

@@ -53,6 +53,9 @@ public:
 
     [[nodiscard]] static int32_t ProbeQnnPlugin(
         const std::filesystem::path& native_library_dir);
+    [[nodiscard]] static Ort::Env& SharedEnv();
+    [[nodiscard]] static std::vector<Ort::ConstEpDevice> EnsureQnnPlugin(
+        const std::filesystem::path& native_library_dir);
 
     SynthesisResult Synthesize(const std::string& text,
                                const std::filesystem::path& output_path,
@@ -140,9 +143,6 @@ private:
     SessionHolder codec_;
 
     void RegisterQnnPlugin();
-    [[nodiscard]] static Ort::Env& SharedEnv();
-    [[nodiscard]] static std::vector<Ort::ConstEpDevice> EnsureQnnPlugin(
-        const std::filesystem::path& native_library_dir);
     void LoadDeploymentDigests();
     void LoadMetadata();
     void CreateSessions();

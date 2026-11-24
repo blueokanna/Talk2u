@@ -17,6 +17,7 @@ import 'package:talk2u/src/pages/settings_page.dart';
 import 'package:talk2u/src/services/call_session.dart';
 import 'package:talk2u/src/services/camera_observation_service.dart';
 import 'package:talk2u/src/services/companion_behavior.dart';
+import 'package:talk2u/src/services/companion_tools.dart';
 import 'package:talk2u/src/services/songbook.dart';
 import 'package:talk2u/src/services/recording_library.dart';
 import 'package:talk2u/src/services/music_catalog.dart';
@@ -278,11 +279,20 @@ class _ChatPageState extends State<ChatPage>
       CompanionSignal.smile => ('happySoft', strings.companionSmile),
       CompanionSignal.closer => ('shySoft', strings.companionCloser),
       CompanionSignal.dim => ('thinkingSoft', strings.companionDim),
+      CompanionSignal.concern => ('comfort', strings.ferConcern),
     };
     final mayAsk =
-        signal == CompanionSignal.arrival || signal == CompanionSignal.smile;
+        signal == CompanionSignal.arrival ||
+        signal == CompanionSignal.smile ||
+        signal == CompanionSignal.concern;
     if (mayAsk && _chatState?.canAskCompanionQuestion == true && !_composing) {
-      unawaited(_askAndReact(cue, smile: signal == CompanionSignal.smile));
+      unawaited(
+        _askAndReact(
+          cue,
+          smile: signal == CompanionSignal.smile,
+          concern: signal == CompanionSignal.concern,
+        ),
+      );
     } else {
       _avatarController.perform(cue);
       if (_caption.value.isEmpty) {
@@ -299,6 +309,7 @@ class _ChatPageState extends State<ChatPage>
   }
 
   Future<String?> _openingQuestion({
+    bool concern = false,
     bool smile = false,
     CallSession? call,
   }) async {
@@ -322,9 +333,11 @@ class _ChatPageState extends State<ChatPage>
     );
     final token = _interaction;
     return chat.openAsCompanion(
-      occasion: openingOccasion(song: song, smile: smile),
+      occasion: concern
+          ? 'The local camera observed a sustained downturned expression. Gently offer company in character without assuming a feeling.'
+          : openingOccasion(song: song, smile: smile),
       language: strings.localeName,
-      fallback: question,
+      fallback: concern ? strings.ferConcern : question,
       stillWelcome: () =>
           mounted &&
           _foreground &&
@@ -335,9 +348,13 @@ class _ChatPageState extends State<ChatPage>
     );
   }
 
-  Future<void> _askAndReact(String cue, {bool smile = false}) async {
+  Future<void> _askAndReact(
+    String cue, {
+    bool smile = false,
+    bool concern = false,
+  }) async {
     final token = _interaction;
-    final question = await _openingQuestion(smile: smile);
+    final question = await _openingQuestion(smile: smile, concern: concern);
     if (!mounted ||
         token != _interaction ||
         !_foreground ||
@@ -482,7 +499,9 @@ class _ChatPageState extends State<ChatPage>
         if (mounted) _endInteraction();
         await Future.wait([?_closingPreview, chatState.stopGeneration()]);
       },
-      onPerformance: _perform,
+      onPerformance: (action) =>
+          _perform(action, request: _callSession?.performanceRequestText),
+      resolveTool: (text) => resolveCompanionTool(text, chatState.inferTool),
     )..addListener(_handleCallPhaseChanged);
   }
 
@@ -766,24 +785,85 @@ class _ChatPageState extends State<ChatPage>
     await _cancelNormalSpeech();
     await OfflineSpeechService.instance.stopSpeaking();
     if (!mounted || token != _interaction) return;
-    final performance = selection ?? performanceRequest(content);
+    final chat = context.read<ChatState>();
+    final performance =
+        selection ?? await resolveCompanionTool(content, chat.inferTool);
+    if (!mounted || token != _interaction) return;
     if (performance != null) {
       FocusManager.instance.primaryFocus?.unfocus();
-      await _perform(performance);
+      await _perform(performance, request: content);
       return;
     }
-    unawaited(context.read<ChatState>().sendMessage(content));
+    unawaited(chat.sendMessage(content));
     _autoFollow = true;
     _scrollToBottom();
   }
 
-  Future<void> _perform(CompanionPerformance performance) async {
+  Future<void> _perform(
+    CompanionPerformance performance, {
+    String? request,
+  }) async {
     _endInteraction();
     final token = _interaction;
     _performing = true;
+    bool recorded = false;
+    var playingCatalog = false;
+    void record(String line) {
+      if (recorded || request == null || !mounted || token != _interaction) {
+        return;
+      }
+      recorded = true;
+      unawaited(
+        _chatState?.saveToolTurn(request, line).catchError((Object error) {
+          debugPrint('Tool transcript write failed (${error.runtimeType})');
+        }),
+      );
+    }
+
     try {
       await _closingPreview;
       if (!mounted || token != _interaction) return;
+      if (performance == CompanionPerformance.stop) {
+        await OfflineSpeechService.instance.stopSpeaking();
+        if (mounted && token == _interaction) {
+          record(AppLocalizations.of(context).companionPlaybackStopped);
+        }
+        return;
+      }
+      if (performance == CompanionPerformance.observe) {
+        if (!_camera.latest.isObserving && !_camera.latest.isStarting) {
+          await _toggleCameraObservation();
+        }
+        if (!mounted || token != _interaction) return;
+        var observation = _camera.latest;
+        if (observation.isStarting) {
+          observation = await _camera.states
+              .firstWhere((s) => !s.isStarting)
+              .timeout(
+                const Duration(seconds: 65),
+                onTimeout: () => _camera.latest,
+              );
+        }
+        if (!mounted || token != _interaction || !observation.isObserving) {
+          return;
+        }
+        final strings = AppLocalizations.of(context);
+        final face = observation.primaryFace;
+        final (cue, line) = face == null
+            ? ('listening', strings.cameraObservationSearching)
+            : (face.smile ?? 0) >= .82
+            ? ('happySoft', strings.companionSmile)
+            : (face.sadness ?? 0) >= .85
+            ? ('comfort', strings.ferConcern)
+            : ('listening', strings.cameraObservationDetected);
+        record(line);
+        _avatarController.perform(cue);
+        _showCaption(line);
+        if (_callSession?.active == true && MossTtsService.instance.ready) {
+          await OfflineSpeechService.instance.speakToCompletion(line);
+        }
+        return;
+      }
       if (performance != CompanionPerformance.dance) {
         final speech = OfflineSpeechService.instance;
         if (speech.listening && _callSession?.active != true) {
@@ -843,6 +923,7 @@ class _ChatPageState extends State<ChatPage>
               ? strings.recordingChoose
               : strings.companionSongMissing(requested);
           _showCaption(reply, duration: const Duration(seconds: 8));
+          record(reply);
           if (music.supported && requested != null) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
@@ -860,11 +941,14 @@ class _ChatPageState extends State<ChatPage>
           return;
         }
         void started() {
-          if (mounted && token == _interaction) _previousSong = selection;
+          if (mounted && token == _interaction) {
+            _previousSong = selection;
+            record(strings.companionSongTitle(score.title(language)));
+          }
         }
 
         if (score is CatalogTrack) {
-          _catalogTrack = score;
+          playingCatalog = true;
           await playCatalogSelection(
             selection!,
             replay: performance == CompanionPerformance.replay,
@@ -878,6 +962,7 @@ class _ChatPageState extends State<ChatPage>
               final track = playing.song as CatalogTrack;
               _catalogTrack = track;
               _previousSong = playing;
+              record(track.title(language));
               _avatarController.perform(
                 _avatarController.supports('dance') ? 'dance' : 'happySoft',
               );
@@ -914,11 +999,13 @@ class _ChatPageState extends State<ChatPage>
       if (mounted && token == _interaction) _endInteraction();
     } catch (error) {
       if (mounted && token == _interaction) {
-        _showCaption(
-          _catalogTrack == null
-              ? AppLocalizations.of(context).offlineTtsUnavailable('$error')
-              : AppLocalizations.of(context).recordingPreviewFailed,
-        );
+        _catalogTrack = null;
+        final strings = AppLocalizations.of(context);
+        final line = playingCatalog
+            ? strings.recordingPreviewFailed
+            : strings.offlineTtsUnavailable('$error');
+        _showCaption(line);
+        record(line);
       }
     } finally {
       if (token == _interaction) {
@@ -1851,7 +1938,7 @@ class _ChatPageState extends State<ChatPage>
                                                 size: 16,
                                               ),
                                               label: Text(
-                                                '$text\n${strings.recordingOpenTrack}',
+                                                '$text\n${_catalogTrack?.gdSource == null ? strings.recordingOpenTrack : strings.recordingOpenOriginal}',
                                                 textAlign: TextAlign.center,
                                               ),
                                               onPressed: () async {

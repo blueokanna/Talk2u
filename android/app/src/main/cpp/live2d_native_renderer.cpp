@@ -526,11 +526,24 @@ public:
             _model->SaveParameters();
             if (headMotionScale_ < 1.0F && activeMotionGroup_ != "Dance") {
                 // Scale the authored pose once, outside the saved motion basis.
-                for (auto index : {angleXIndex_, angleZIndex_}) {
+                for (auto index : {angleXIndex_, angleYIndex_, angleZIndex_, bodyAngleXIndex_, bodyAngleZIndex_}) {
+                    if (index < 0) continue;
                     _model->MultiplyParameterValue(index, headMotionScale_);
                 }
             }
             ApplyProceduralMotion();
+            if (naturalBlink_) {
+                // Author blink timing in seconds, independent of the display refresh rate.
+                const float t = idleTime_ - nextBlink_;
+                float openness = 1.0F;
+                if (t >= 0 && t < 0.14F) openness = 1.0F - t / 0.14F;
+                else if (t >= 0.14F && t < 0.20F) openness = 0;
+                else if (t >= 0.20F && t < 0.43F) openness = (t - 0.20F) / 0.23F;
+                else if (t >= 0.43F) nextBlink_ = idleTime_ + 4.6F + 1.3F * std::sin(idleTime_);
+                for (csmUint32 i = 0; i < eyeBlinkIds_.GetSize(); ++i) {
+                    _model->SetParameterValue(eyeBlinkIds_[i], openness);
+                }
+            }
             _updateScheduler.OnLateUpdate(_model, deltaTime);
             ApplyGaze(deltaTime);
             if (expressionRemaining_ > 0 && (expressionRemaining_ -= deltaTime) <= 0) ResetExpression();
@@ -815,7 +828,7 @@ private:
         auto& root = setting_->GetJsonPointer()->GetRoot();
         naturalBlink_ = root["Talk2uNaturalBlink"].ToBoolean(false);
         headMotionScale_ = std::clamp(root["Talk2uHeadMotionScale"].ToFloat(1.0F), 0.0F, 1.0F);
-        if (setting_->GetEyeBlinkParameterCount() > 0) {
+        if (!naturalBlink_ && setting_->GetEyeBlinkParameterCount() > 0) {
             _eyeBlink = Csm::CubismEyeBlink::Create(setting_.get());
             _updateScheduler.AddUpdatableList(
                 CSM_NEW Csm::CubismEyeBlinkUpdater(motionOwnsBlink_, *_eyeBlink));
@@ -968,6 +981,7 @@ private:
     csmInt32 eyeBallYIndex_ = -1;
     bool speaking_ = false;
     bool naturalBlink_ = false, motionOwnsBlink_ = false;
+    float nextBlink_ = 4.2F;
     float headMotionScale_ = 1.0F;
 };
 

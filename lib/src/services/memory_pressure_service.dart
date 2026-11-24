@@ -1,6 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
-import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:talk2u/src/services/moss_tts_service.dart';
 
 /// Applies Android memory-pressure trims on the Dart side.
@@ -24,6 +26,7 @@ abstract final class MemoryPressureService {
     configureImageCache(imageCache);
     if (_installed) return;
     _installed = true;
+    WidgetsBinding.instance.addObserver(_DesktopTrimObserver());
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'trim') await trim();
     });
@@ -49,5 +52,24 @@ abstract final class MemoryPressureService {
     cache.clear();
     cache.clearLiveImages();
     await (releaseAudio ?? MossTtsService.instance.trimAudioCache)();
+  }
+}
+
+class _DesktopTrimObserver with WidgetsBindingObserver {
+  bool get desktop => {
+    TargetPlatform.windows,
+    TargetPlatform.macOS,
+    TargetPlatform.linux,
+  }.contains(defaultTargetPlatform);
+  @override
+  void didHaveMemoryPressure() {
+    if (desktop) unawaited(MemoryPressureService.trim());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (desktop && state == AppLifecycleState.hidden) {
+      unawaited(MemoryPressureService.trim());
+    }
   }
 }

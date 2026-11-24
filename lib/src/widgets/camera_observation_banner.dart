@@ -27,7 +27,10 @@ class CameraObservationBanner extends StatelessWidget {
             ? strings.cameraObservationDetected
             : strings.cameraObservationSearching,
       'permissionDenied' => strings.cameraObservationDenied,
+      'unsupported' when state.reason == 'ferplus_missing' => strings.ferHint,
       'unsupported' => strings.cameraObservationUnsupported,
+      'error' when state.reason == 'ferplus_unavailable' =>
+        strings.ferUnavailable,
       'error' => strings.cameraObservationFailed,
       'stopped'
           when state.reason == 'background' ||

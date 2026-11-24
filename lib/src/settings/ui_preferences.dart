@@ -16,6 +16,8 @@ enum AppColorTheme {
 
 enum AppLanguage { system, zh, en }
 
+enum UserGender { male, female }
+
 class UiPreferences extends ChangeNotifier {
   UiPreferences._(this._file);
 
@@ -23,6 +25,14 @@ class UiPreferences extends ChangeNotifier {
   ThemeMode themeMode = ThemeMode.system;
   AppColorTheme colorTheme = AppColorTheme.teal;
   AppLanguage language = AppLanguage.system;
+  UserGender userGender = UserGender.male;
+
+  Future<void> setUserGender(UserGender value) async {
+    if (userGender == value) return;
+    userGender = value;
+    notifyListeners();
+    await _write();
+  }
 
   /// Normal chat reads each reply as it streams. Call mode has its own
   /// lifecycle and ignores this flag; turning it off leaves the manual speaker
@@ -105,6 +115,9 @@ class UiPreferences extends ChangeNotifier {
       );
       autoReadReplies = value['autoReadReplies'] as bool? ?? true;
       voiceInterruptions = value['voiceInterruptions'] == true;
+      userGender = value['userGender'] == 'female'
+          ? UserGender.female
+          : UserGender.male;
       defaultAvatar = value['defaultAvatar'] as String? ?? '';
     } on Object {
       themeMode = ThemeMode.system;
@@ -130,6 +143,7 @@ class UiPreferences extends ChangeNotifier {
         'themeMode': themeMode.name,
         'colorTheme': colorTheme.name,
         'language': language.name,
+        'userGender': userGender.name,
         'autoReadReplies': autoReadReplies,
         'voiceInterruptions': voiceInterruptions,
         'defaultAvatar': defaultAvatar,

@@ -2,7 +2,7 @@
 	"Version": 3,
 	"Talk2uPortraitScale": 1.35,
 	"Talk2uNaturalBlink": true,
-	"Talk2uHeadMotionScale": 0.18,
+	"Talk2uHeadMotionScale": 0.12,
 	"FileReferences": {
 		"Moc": "deepseek.moc3",
 		"Textures": [

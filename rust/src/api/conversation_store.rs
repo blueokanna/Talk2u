@@ -294,7 +294,7 @@ impl ConversationStore {
         }
     }
 
-    fn append_message(conv: &mut Conversation, message: Message) {
+    pub(crate) fn append_message(conv: &mut Conversation, message: Message) {
         if conv.title.is_empty() && message.role == MessageRole::User {
             conv.title = message.content.chars().take(20).collect();
         }

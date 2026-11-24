@@ -65,7 +65,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 598569301;
+  int get rustContentHash => 742115634;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -165,6 +165,7 @@ abstract class RustLibApi extends BaseApi {
   Stream<ChatStreamEvent> crateApiChatApiRegenerateResponse({
     required String conversationId,
     required String providerId,
+    String? runtimeContext,
     required String model,
     required bool enableThinking,
   });
@@ -178,6 +179,12 @@ abstract class RustLibApi extends BaseApi {
 
   Future<bool> crateApiChatApiSaveSettings({required AppSettings settings});
 
+  Future<bool> crateApiChatApiSaveToolTurn({
+    required String conversationId,
+    required String request,
+    required String result,
+  });
+
   Future<List<MemorySearchResult>> crateApiChatApiSearchMemories({
     required String conversationId,
     required String query,
@@ -190,6 +197,7 @@ abstract class RustLibApi extends BaseApi {
     required String providerId,
     required String model,
     required bool enableThinking,
+    String? runtimeContext,
   });
 
   Future<void> crateApiChatApiSetApiKey({required String apiKey});
@@ -981,6 +989,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Stream<ChatStreamEvent> crateApiChatApiRegenerateResponse({
     required String conversationId,
     required String providerId,
+    String? runtimeContext,
     required String model,
     required bool enableThinking,
   }) {
@@ -992,6 +1001,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             final serializer = SseSerializer(generalizedFrbRustBinding);
             sse_encode_String(conversationId, serializer);
             sse_encode_String(providerId, serializer);
+            sse_encode_opt_String(runtimeContext, serializer);
             sse_encode_String(model, serializer);
             sse_encode_bool(enableThinking, serializer);
             sse_encode_StreamSink_chat_stream_event_Sse(sink, serializer);
@@ -1007,7 +1017,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             decodeErrorData: null,
           ),
           constMeta: kCrateApiChatApiRegenerateResponseConstMeta,
-          argValues: [conversationId, providerId, model, enableThinking, sink],
+          argValues: [
+            conversationId,
+            providerId,
+            runtimeContext,
+            model,
+            enableThinking,
+            sink,
+          ],
           apiImpl: this,
         ),
       ),
@@ -1021,6 +1038,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         argNames: [
           "conversationId",
           "providerId",
+          "runtimeContext",
           "model",
           "enableThinking",
           "sink",
@@ -1122,6 +1140,43 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "save_settings", argNames: ["settings"]);
 
   @override
+  Future<bool> crateApiChatApiSaveToolTurn({
+    required String conversationId,
+    required String request,
+    required String result,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(conversationId, serializer);
+          sse_encode_String(request, serializer);
+          sse_encode_String(result, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 29,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiChatApiSaveToolTurnConstMeta,
+        argValues: [conversationId, request, result],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiChatApiSaveToolTurnConstMeta =>
+      const TaskConstMeta(
+        debugName: "save_tool_turn",
+        argNames: ["conversationId", "request", "result"],
+      );
+
+  @override
   Future<List<MemorySearchResult>> crateApiChatApiSearchMemories({
     required String conversationId,
     required String query,
@@ -1137,7 +1192,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 30,
             port: port_,
           );
         },
@@ -1165,6 +1220,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String providerId,
     required String model,
     required bool enableThinking,
+    String? runtimeContext,
   }) {
     final sink = RustStreamSink<ChatStreamEvent>();
     unawaited(
@@ -1177,11 +1233,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_encode_String(providerId, serializer);
             sse_encode_String(model, serializer);
             sse_encode_bool(enableThinking, serializer);
+            sse_encode_opt_String(runtimeContext, serializer);
             sse_encode_StreamSink_chat_stream_event_Sse(sink, serializer);
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 30,
+              funcId: 31,
               port: port_,
             );
           },
@@ -1196,6 +1253,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             providerId,
             model,
             enableThinking,
+            runtimeContext,
             sink,
           ],
           apiImpl: this,
@@ -1213,6 +1271,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       "providerId",
       "model",
       "enableThinking",
+      "runtimeContext",
       "sink",
     ],
   );
@@ -1227,7 +1286,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 31,
+            funcId: 32,
             port: port_,
           );
         },
@@ -1259,7 +1318,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 32,
+            funcId: 33,
             port: port_,
           );
         },
@@ -1292,7 +1351,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 33,
+            funcId: 34,
             port: port_,
           );
         },
@@ -1328,7 +1387,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 34,
+              funcId: 35,
               port: port_,
             );
           },
@@ -1373,7 +1432,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 35,
+            funcId: 36,
             port: port_,
           );
         },

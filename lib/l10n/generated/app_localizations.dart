@@ -398,6 +398,18 @@ abstract class AppLocalizations {
   /// **'Listen on Apple Music ↗'**
   String get recordingOpenTrack;
 
+  /// No description provided for @recordingOpenOriginal.
+  ///
+  /// In en, this message translates to:
+  /// **'Open original track ↗'**
+  String get recordingOpenOriginal;
+
+  /// No description provided for @companionPlaybackStopped.
+  ///
+  /// In en, this message translates to:
+  /// **'Playback stopped.'**
+  String get companionPlaybackStopped;
+
   /// No description provided for @recordingPreviewFailed.
   ///
   /// In en, this message translates to:
@@ -565,6 +577,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enable gaze following'**
   String get cameraObservationStart;
+
+  /// No description provided for @userGenderPreference.
+  ///
+  /// In en, this message translates to:
+  /// **'Your gender'**
+  String get userGenderPreference;
+
+  /// No description provided for @ferHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Download FER+ in Settings to enable gaze following and expression responses (35 MB).'**
+  String get ferHint;
+
+  /// No description provided for @ferReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed · local facial expression recognition'**
+  String get ferReady;
+
+  /// No description provided for @ferDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Download FER+'**
+  String get ferDownload;
+
+  /// No description provided for @ferDownloadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Download or verification failed. Tap to retry.'**
+  String get ferDownloadFailed;
+
+  /// No description provided for @ferConcern.
+  ///
+  /// In en, this message translates to:
+  /// **'Want to talk, or would you like some quiet company?'**
+  String get ferConcern;
+
+  /// No description provided for @ferUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'FER+ could not start. Check the model and device runtime.'**
+  String get ferUnavailable;
 
   /// No description provided for @cameraObservationStop.
   ///

@@ -116,6 +116,16 @@ Future<AppSettings> getSettings() =>
 Future<bool> saveSettings({required AppSettings settings}) =>
     RustLib.instance.api.crateApiChatApiSaveSettings(settings: settings);
 
+Future<bool> saveToolTurn({
+  required String conversationId,
+  required String request,
+  required String result,
+}) => RustLib.instance.api.crateApiChatApiSaveToolTurn(
+  conversationId: conversationId,
+  request: request,
+  result: result,
+);
+
 Future<bool> addUserMessage({
   required String conversationId,
   required String content,
@@ -185,22 +195,26 @@ Stream<ChatStreamEvent> sendMessage({
   required String providerId,
   required String model,
   required bool enableThinking,
+  String? runtimeContext,
 }) => RustLib.instance.api.crateApiChatApiSendMessage(
   conversationId: conversationId,
   content: content,
   providerId: providerId,
   model: model,
   enableThinking: enableThinking,
+  runtimeContext: runtimeContext,
 );
 
 Stream<ChatStreamEvent> regenerateResponse({
   required String conversationId,
   required String providerId,
+  String? runtimeContext,
   required String model,
   required bool enableThinking,
 }) => RustLib.instance.api.crateApiChatApiRegenerateResponse(
   conversationId: conversationId,
   providerId: providerId,
+  runtimeContext: runtimeContext,
   model: model,
   enableThinking: enableThinking,
 );

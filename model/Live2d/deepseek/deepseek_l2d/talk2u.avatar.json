@@ -26,7 +26,7 @@
         "group": "Anima",
         "index": 0
       },
-      "expression": "happy"
+      "expression": "relax"
     },
     "wave": {
       "motion": {
@@ -47,7 +47,7 @@
         "group": "Anima",
         "index": 0
       },
-      "expression": "happy"
+      "expression": "relax"
     },
     "happy": {
       "motion": {
@@ -75,7 +75,7 @@
         "group": "Anima",
         "index": 0
       },
-      "expression": "happy2"
+      "expression": "relax"
     },
     "happySoft": {
       "motion": {
@@ -89,14 +89,14 @@
         "group": "Anima",
         "index": 1
       },
-      "expression": "happy"
+      "expression": "relax"
     },
     "comfort": {
       "motion": {
         "group": "Anima",
         "index": 1
       },
-      "expression": "happy"
+      "expression": "relax"
     },
     "hug": {
       "motion": {
@@ -110,7 +110,7 @@
         "group": "Anima",
         "index": 1
       },
-      "expression": "happy"
+      "expression": "relax"
     },
     "surprise": {
       "motion": {

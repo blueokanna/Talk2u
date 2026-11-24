@@ -51,6 +51,7 @@ class CallSession extends ChangeNotifier {
     required Future<void> Function(String text) onSend,
     required Future<void> Function() onStopGeneration,
     this.onPerformance,
+    this.resolveTool,
     ReferenceAnchoredEchoGate? gate,
     this.settleDelay = const Duration(milliseconds: 320),
     this.maximumTurnMilliseconds = 120000,
@@ -63,6 +64,9 @@ class CallSession extends ChangeNotifier {
   final Future<void> Function(String text) _onSend;
   final Future<void> Function() _onStopGeneration;
   final Future<void> Function(CompanionPerformance)? onPerformance;
+  String? _performanceRequestText;
+  String? get performanceRequestText => _performanceRequestText;
+  final Future<CompanionPerformance?> Function(String)? resolveTool;
   final ReferenceAnchoredEchoGate _gate;
   final Duration settleDelay;
   final int maximumTurnMilliseconds;
@@ -502,7 +506,25 @@ class CallSession extends ChangeNotifier {
     final generation = ++_generation;
     _busy = true;
     _waitingForFirstUtterance = false;
-    final performance = selection ?? performanceRequest(transcript);
+    var performance = selection ?? performanceRequest(transcript);
+    var captureHeld = false;
+    if (performance == null && resolveTool != null) {
+      _setPhase(CallPhase.thinking);
+      try {
+        if (!acousticBargeIn) {
+          await _openingCapture;
+          if (!_current(generation)) return;
+          await _port.stopListening();
+          captureHeld = true;
+        }
+        if (!_current(generation)) return;
+        performance = await resolveTool!(transcript);
+      } catch (error) {
+        if (_current(generation)) _fail(error);
+        return;
+      }
+      if (!_current(generation)) return;
+    }
     final perform = onPerformance;
     if (performance != null && perform != null) {
       _acceptResponses = false;
@@ -510,18 +532,22 @@ class CallSession extends ChangeNotifier {
       _holdCaptureForPlayback = performance != CompanionPerformance.dance;
       _setPhase(CallPhase.speaking);
       try {
-        if (!acousticBargeIn) {
+        if (!acousticBargeIn && !captureHeld) {
           await _openingCapture;
           if (!_current(generation)) return;
           await _port.stopListening();
         }
         if (!_current(generation)) return;
+        _performanceRequestText = transcript;
         await perform(performance);
         if (_current(generation)) await Future<void>.delayed(settleDelay);
       } on Object catch (error) {
         if (_current(generation)) _lastError = error.toString();
       } finally {
-        if (_current(generation)) await _listen();
+        if (_current(generation)) {
+          _performanceRequestText = null;
+          await _listen();
+        }
       }
       return;
     }
@@ -536,7 +562,7 @@ class CallSession extends ChangeNotifier {
       }
     });
     try {
-      if (!acousticBargeIn) {
+      if (!acousticBargeIn && !captureHeld) {
         await _openingCapture;
         await _port.stopListening();
         if (!_current(generation)) return;

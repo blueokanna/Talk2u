@@ -13,6 +13,7 @@ import 'package:talk2u/src/rust/api/chat_api.dart' as rust_api;
 import 'package:talk2u/src/rust/api/data_models.dart';
 import 'package:talk2u/src/services/offline_llm_service.dart';
 import 'package:talk2u/src/services/contact_schedule.dart';
+import 'package:talk2u/src/settings/ui_preferences.dart';
 
 @visibleForTesting
 typedef TestStreamSetup = void Function(Stream<ChatStreamEvent>, String);
@@ -31,6 +32,7 @@ bool isCompanionOpening(Message message) =>
 
 class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   ChatState({
+    this.preferences,
     Future<Conversation?> Function(String)? readConversation,
     Future<List<ConversationSummary>> Function()? listConversations,
     SaveAssistantMessage? saveAssistant,
@@ -42,8 +44,76 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   final Future<Conversation?> Function(String) _readConversation;
   final Future<List<ConversationSummary>> Function() _listConversations;
   final SaveAssistantMessage _saveAssistant;
+  final UiPreferences? preferences;
+  String get runtimeContext {
+    final now = DateTime.now();
+    return 'Device local time ${now.toIso8601String().split('.').first}, UTC offset ${now.timeZoneOffset.inMinutes} minutes. '
+        'User gender preference ${preferences?.userGender.name ?? 'male'}. '
+        'App language ${preferences?.language.name ?? 'system'}, automatic speech ${preferences?.autoReadReplies ?? true}, model $_selectedModel.';
+  }
+
+  Future<String> inferTool(String instructions, String user) async {
+    cancelOpeningDraft();
+    await _stoppingDraft;
+    final provider = selectedProvider;
+    if (_disposed || _isStreaming || provider == null) return '';
+    if (provider.isLocal) {
+      final local = OfflineLlmService.instance;
+      if (!local.modelReady || local.generating) return '';
+      final ticket = _toolTicket = Object();
+      try {
+        return await local.generate([
+          OfflineChatMessage(role: 'system', content: instructions),
+          OfflineChatMessage(role: 'user', content: user),
+        ], maxTokens: 96);
+      } finally {
+        if (identical(ticket, _toolTicket)) _toolTicket = null;
+      }
+    }
+    if (!provider.isConfigured) return '';
+    Message turn(MessageRole role, String text) => Message(
+      id: '',
+      role: role,
+      content: text,
+      model: '',
+      timestamp: 0,
+      messageType: MessageType.say,
+    );
+    return rust_api.draftCompanionLine(
+      messages: [
+        turn(MessageRole.system, instructions),
+        turn(MessageRole.user, user),
+      ],
+      providerId: provider.id,
+    );
+  }
+
+  Future<void> saveToolTurn(String request, String result) async {
+    final selection = _selectionToken;
+    final id = await _ensureConversation(selection);
+    if (id == null || selection != _selectionToken || _disposed) return;
+    if (!_conversationCharacterMap.containsKey(id)) {
+      _conversationCharacterMap[id] = _currentCharacter?.id ?? 'default';
+      await _saveConversationCharacterMap();
+    }
+    if (!await rust_api.saveToolTurn(
+      conversationId: id,
+      request: request,
+      result: result,
+    )) {
+      throw StateError('Failed to save executed tool result');
+    }
+    if (selection == _selectionToken &&
+        !_disposed &&
+        _currentConversationId == id) {
+      await loadConversation(id, preserveError: true);
+      await refreshConversationList();
+    }
+  }
+
   Future<bool>? _questionWrite;
   Object? _openingDraft;
+  Object? _toolTicket;
   bool _draftUsesOfflineModel = false;
   Future<void>? _stoppingDraft;
   bool _disposed = false;
@@ -631,6 +701,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       final stream = rust_api.regenerateResponse(
+        runtimeContext: runtimeContext,
         conversationId: conversationId,
         providerId: _selectedProviderId,
         model: _selectedModel,
@@ -991,7 +1062,8 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
 
   void cancelOpeningDraft() {
     _openingDraft = null;
-    if (_draftUsesOfflineModel) {
+    if (_draftUsesOfflineModel || _toolTicket != null) {
+      _toolTicket = null;
       _draftUsesOfflineModel = false;
       _stoppingDraft = OfflineLlmService.instance.stopGeneration().catchError(
         (Object _) {},
@@ -1026,7 +1098,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
           conversationId: _currentConversationId,
           persona:
               _currentCharacter?.buildSystemPrompt() ?? defaultCompanionPrompt,
-          occasion: occasion,
+          occasion: '$occasion\n$runtimeContext',
           language: language,
         );
         if (!current()) throw const FormatException('Stale opening');
@@ -1212,6 +1284,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       final stream = rust_api.sendMessage(
+        runtimeContext: runtimeContext,
         conversationId: conversationId,
         content: content,
         providerId: _selectedProviderId,
@@ -1291,6 +1364,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
       if (!isCurrent()) return;
       final prompt = buildOfflinePrompt(
         _messages,
+        runtimeContext: runtimeContext,
         avoidRepeat: avoidRepeat,
         memories: memories.map((m) => m.summary),
       );
@@ -1421,6 +1495,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       final stream = rust_api.regenerateResponse(
+        runtimeContext: runtimeContext,
         conversationId: conversationId,
         providerId: _selectedProviderId,
         model: _selectedModel,

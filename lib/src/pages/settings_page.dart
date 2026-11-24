@@ -8,6 +8,7 @@ import 'package:talk2u/src/models/provider_profile.dart';
 import 'package:talk2u/src/rust/api/chat_api.dart' as rust_api;
 import 'package:talk2u/src/rust/api/data_models.dart';
 import 'package:talk2u/src/services/offline_llm_service.dart';
+import 'package:talk2u/src/services/fer_plus_model.dart';
 import 'package:talk2u/src/services/offline_speech_service.dart';
 import 'package:talk2u/src/services/moss_tts_service.dart';
 import 'package:talk2u/src/services/sherpa_speech_service.dart';
@@ -46,6 +47,7 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     _load();
+    if (Platform.isAndroid) FerPlusModel.instance.refresh();
   }
 
   Future<void> _load() async {
@@ -779,6 +781,51 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
               ],
               const SizedBox(height: 32),
+              DropdownMenu<UserGender>(
+                expandedInsets: EdgeInsets.zero,
+                initialSelection: preferences.userGender,
+                selectOnly: true,
+                label: Text(strings.userGenderPreference),
+                dropdownMenuEntries: [
+                  DropdownMenuEntry(
+                    value: UserGender.male,
+                    label: strings.genderMale,
+                  ),
+                  DropdownMenuEntry(
+                    value: UserGender.female,
+                    label: strings.genderFemale,
+                  ),
+                ],
+                onSelected: (value) {
+                  if (value != null) preferences.setUserGender(value);
+                },
+              ),
+              if (Platform.isAndroid)
+                ListenableBuilder(
+                  listenable: FerPlusModel.instance,
+                  builder: (context, _) {
+                    final model = FerPlusModel.instance;
+                    return ListTile(
+                      title: const Text('FER+'),
+                      subtitle: Text(
+                        model.failed
+                            ? strings.ferDownloadFailed
+                            : model.ready
+                            ? strings.ferReady
+                            : strings.ferHint,
+                      ),
+                      trailing: model.downloading
+                          ? CircularProgressIndicator(value: model.progress)
+                          : model.ready
+                          ? const Icon(Icons.check_circle_outline)
+                          : IconButton(
+                              tooltip: strings.ferDownload,
+                              icon: const Icon(Icons.download_outlined),
+                              onPressed: model.download,
+                            ),
+                    );
+                  },
+                ),
               OnDeviceModelsSection(
                 onDownloadQwenHub: _downloadOfflineModelFromHub,
                 onInstallQwenArtifact: _importOfflineModel,

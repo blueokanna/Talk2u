@@ -52,6 +52,7 @@ pub(crate) struct SendMessageRequest<'a> {
 }
 
 pub struct ChatEngine {
+    pub(crate) runtime_context: Option<String>,
     provider: ProviderRuntime,
     auxiliary_model: String,
     conversation_store: ConversationStore,
@@ -427,6 +428,7 @@ impl ChatEngine {
         let knowledge_store = KnowledgeStore::new(data_path);
         Self {
             provider,
+            runtime_context: None,
             auxiliary_model,
             conversation_store,
             memory_engine,
@@ -1116,6 +1118,12 @@ impl ChatEngine {
         let previous = self
             .conversation_store
             .character_memories(request.conversation_id, request.user_content);
+        if let Some(context) = &self.runtime_context {
+            Self::insert_before_last_user(
+                &mut enhanced_messages,
+                Self::system_message(context.clone()),
+            );
+        }
         if !previous.is_empty() {
             let quotes: Vec<_> = previous.iter().map(|item| &item.summary).collect();
             Self::insert_before_last_user(

@@ -113,6 +113,10 @@ class CameraObservation(private val activity: Activity, messenger: BinaryMesseng
             return latest
         }
         if (desired) return latest
+        if (FerPlus.file(activity).length() != FerPlus.bytes) {
+            publish(state("unsupported", "ferplus_missing"))
+            return latest
+        }
         desired = true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
             activity.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -148,7 +152,7 @@ class CameraObservation(private val activity: Activity, messenger: BinaryMesseng
         events.setStreamHandler(null)
     }
 
-    private fun openCamera(hardwareOnly: Boolean = false) {
+    private fun openCamera() {
         if (!desired || !foreground || closed) return
         releaseCamera()
         val token = generation
@@ -156,7 +160,8 @@ class CameraObservation(private val activity: Activity, messenger: BinaryMesseng
         try {
             val manager = activity.getSystemService(Context.CAMERA_SERVICE) as CameraManager
             val memory = activity.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-            val classify = !hardwareOnly && !memory.isLowRamDevice && memory.memoryClass >= 192
+            val classify = !memory.isLowRamDevice && memory.memoryClass >= 192
+            var metadataEnabled = false
             // Do not silently use the rear camera: this feature observes the consenting user.
             val candidate = manager.cameraIdList.asSequence().map { it to manager.getCameraCharacteristics(it) }
                 .firstOrNull { (_, c) ->
@@ -187,28 +192,34 @@ class CameraObservation(private val activity: Activity, messenger: BinaryMesseng
                 return
             }
             val sensorOrientation = characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
-            // The detector consumes up to five samples/s. Prefer a supported
-            // low-rate preview while leaving AE room to adapt in dim light.
             val fps = characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                 ?.filter { it.upper in 10..15 }
                 ?.minWithOrNull(compareByDescending<android.util.Range<Int>> { it.upper }.thenBy { it.lower })
             val output = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
             reader = output
-            source = if (classify) "android_mlkit_local" else "android_camera2_hardware_face_detection"
+            source = if (classify) "android_mlkit_ferplus" else "android_camera2_hardware_face_detection"
             if (classify) {
                 val analysis = try {
-                    FaceFrameAnalyzer(output, { rotationAngle(sensorOrientation) }, { count, face, luma ->
+                    FaceFrameAnalyzer(activity.applicationContext, output, { rotationAngle(sensorOrientation) }, { count, face, luma ->
                         if (isCurrent(token)) {
                             lastMetadataAt = SystemClock.elapsedRealtime()
                             publish(state("observing", count = count, face = face, luma = luma))
                         }
-                    }, { if (isCurrent(token)) openCamera(hardwareOnly = true) })
-                } catch (_: RuntimeException) { openCamera(hardwareOnly = true); return }
+                    }, { if (isCurrent(token)) fail("error", "ferplus_unavailable") })
+                } catch (_: RuntimeException) { fail("error", "ferplus_unavailable"); return }
                 analyzer = analysis
                 output.setOnImageAvailableListener({ analysis.analyze() }, main)
             } else {
                 val worker = HandlerThread("talk2u-camera-drain").also { it.start() }
                 imageThread = worker
+                Handler(worker.looper).post {
+                    val verified = runCatching { FerPlus.verifiedFile(activity) }.isSuccess
+                    main.post {
+                        if (isCurrent(token)) {
+                            if (verified) metadataEnabled = true else fail("unsupported", "ferplus_missing")
+                        }
+                    }
+                }
                 output.setOnImageAvailableListener({ images ->
                     try { images.acquireLatestImage()?.close() } catch (_: IllegalStateException) { }
                 }, Handler(worker.looper))
@@ -238,7 +249,7 @@ class CameraObservation(private val activity: Activity, messenger: BinaryMesseng
                                     }.build()
                                     configured.setRepeatingRequest(request, if (classify) null else object : CameraCaptureSession.CaptureCallback() {
                                         override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
-                                            if (!isCurrent(token)) return
+                                            if (!isCurrent(token) || !metadataEnabled) return
                                             observe(result, activeArray, sensorOrientation)
                                         }
                                     }, main)
@@ -278,9 +289,9 @@ class CameraObservation(private val activity: Activity, messenger: BinaryMesseng
         val watchdog = object : Runnable {
             override fun run() {
                 if (!isCurrent(token)) return
-                if (SystemClock.elapsedRealtime() - lastMetadataAt >= METADATA_TIMEOUT_MS) {
-                    if (analyzer != null) openCamera(hardwareOnly = true)
-                    else fail("unsupported", "hardware_face_metadata_unavailable")
+                val deadline = if (latest["status"] == "starting") 60_000L else METADATA_TIMEOUT_MS
+                if (SystemClock.elapsedRealtime() - lastMetadataAt >= deadline) {
+                    fail("error", "observation_timeout")
                 } else main.postDelayed(this, 1_000L)
             }
         }

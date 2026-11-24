@@ -336,6 +336,9 @@ private class ManagedLive2dVulkanTextureView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
+        }
         attached = true
         visibleToUser = isShown && windowVisibility == View.VISIBLE
         requestFrame()

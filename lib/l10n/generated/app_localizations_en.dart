@@ -185,6 +185,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get recordingOpenTrack => 'Listen on Apple Music ↗';
 
   @override
+  String get recordingOpenOriginal => 'Open original track ↗';
+
+  @override
+  String get companionPlaybackStopped => 'Playback stopped.';
+
+  @override
   String get recordingPreviewFailed =>
       'I found the track, but the audio wouldn’t play.';
 
@@ -279,6 +285,31 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get cameraObservationStart => 'Enable gaze following';
+
+  @override
+  String get userGenderPreference => 'Your gender';
+
+  @override
+  String get ferHint =>
+      'Download FER+ in Settings to enable gaze following and expression responses (35 MB).';
+
+  @override
+  String get ferReady => 'Installed · local facial expression recognition';
+
+  @override
+  String get ferDownload => 'Download FER+';
+
+  @override
+  String get ferDownloadFailed =>
+      'Download or verification failed. Tap to retry.';
+
+  @override
+  String get ferConcern =>
+      'Want to talk, or would you like some quiet company?';
+
+  @override
+  String get ferUnavailable =>
+      'FER+ could not start. Check the model and device runtime.';
 
   @override
   String get cameraObservationStop => 'Stop camera observation';

@@ -168,6 +168,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get recordingOpenTrack => '在 Apple Music 收听 ↗';
 
   @override
+  String get recordingOpenOriginal => '打开原曲页面 ↗';
+
+  @override
+  String get companionPlaybackStopped => '已停止播放。';
+
+  @override
   String get recordingPreviewFailed => '找到歌了，但这次音频没能播起来。';
 
   @override
@@ -257,6 +263,27 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get cameraObservationStart => '开启视线跟随';
+
+  @override
+  String get userGenderPreference => '你的性别';
+
+  @override
+  String get ferHint => '在设置中下载 FER+，即可启用视线跟随与表情互动（35 MB）。';
+
+  @override
+  String get ferReady => '已安装 · 本地面部表情识别';
+
+  @override
+  String get ferDownload => '下载 FER+';
+
+  @override
+  String get ferDownloadFailed => '下载或校验失败，点击重试。';
+
+  @override
+  String get ferConcern => '想聊聊吗？我也可以安静陪你一会儿。';
+
+  @override
+  String get ferUnavailable => 'FER+ 未能启动，请检查模型和设备运行环境。';
 
   @override
   String get cameraObservationStop => '关闭摄像头观察';

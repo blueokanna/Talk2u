@@ -207,8 +207,8 @@ void main() {
     const music = bool.fromEnvironment('COMPANION_DEVICE_MUSIC');
     final strings = AppLocalizations.of(tester.element(avatar));
     if (music) {
-      await request('我这里希望可以给我播放一首The weekend歌曲');
-      final artist = find.textContaining('· The Weeknd');
+      await request('我想要听许巍的歌曲');
+      final artist = find.textContaining('· 许巍');
       await _waitFor(
         tester,
         () => artist.evaluate().length == 1,

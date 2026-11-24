@@ -363,6 +363,26 @@ pub fn save_settings(settings: AppSettings) -> bool {
     get_config_manager().save_settings(&settings).is_ok()
 }
 
+pub fn save_tool_turn(conversation_id: String, request: String, result: String) -> bool {
+    let message = |role, content| Message {
+        id: uuid::Uuid::new_v4().to_string(),
+        role,
+        content,
+        model: "companion-tool".into(),
+        thinking_content: None,
+        timestamp: crate::api::clock::now_millis(),
+        message_type: MessageType::Say,
+    };
+    get_conversation_store()
+        .update_conversation(&conversation_id, |conv| {
+            ConversationStore::append_message(conv, message(MessageRole::User, request));
+            ConversationStore::append_message(conv, message(MessageRole::Assistant, result));
+            conv.turn_count += 1;
+            Ok(())
+        })
+        .is_ok()
+}
+
 pub fn add_user_message(conversation_id: String, content: String, model: String) -> bool {
     let msg = Message {
         id: uuid::Uuid::new_v4().to_string(),
@@ -583,10 +603,11 @@ pub async fn send_message(
     provider_id: String,
     model: String,
     enable_thinking: bool,
+    runtime_context: Option<String>,
     sink: crate::frb_generated::StreamSink<ChatStreamEvent>,
 ) {
     let settings = get_config_manager().load_settings();
-    let (engine, provider) = match create_engine(&settings, &provider_id) {
+    let (mut engine, provider) = match create_engine(&settings, &provider_id) {
         Ok(value) => value,
         Err(err) => {
             let _ = sink.add(ChatStreamEvent::Error(err));
@@ -594,6 +615,7 @@ pub async fn send_message(
             return;
         }
     };
+    engine.runtime_context = runtime_context;
     let chat_model = resolve_chat_model(&model, &provider);
     let thinking_model = provider
         .thinking_model
@@ -684,12 +706,13 @@ pub async fn send_message(
 pub async fn regenerate_response(
     conversation_id: String,
     provider_id: String,
+    runtime_context: Option<String>,
     model: String,
     enable_thinking: bool,
     sink: crate::frb_generated::StreamSink<ChatStreamEvent>,
 ) {
     let settings = get_config_manager().load_settings();
-    let (engine, provider) = match create_engine(&settings, &provider_id) {
+    let (mut engine, provider) = match create_engine(&settings, &provider_id) {
         Ok(value) => value,
         Err(err) => {
             let _ = sink.add(ChatStreamEvent::Error(err));
@@ -697,6 +720,7 @@ pub async fn regenerate_response(
             return;
         }
     };
+    engine.runtime_context = runtime_context;
     let chat_model = resolve_chat_model(&model, &provider);
     let thinking_model = provider
         .thinking_model

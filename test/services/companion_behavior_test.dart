@@ -3,8 +3,38 @@ import 'package:talk2u/src/lexicon/companion_lexicon.dart';
 import 'package:talk2u/l10n/generated/app_localizations_zh.dart';
 import 'package:talk2u/src/services/camera_observation_service.dart';
 import 'package:talk2u/src/services/companion_behavior.dart';
+import 'package:talk2u/src/services/companion_tools.dart';
 
 void main() {
+  test(
+    'artist requests and model-selected playback use the same recording query',
+    () async {
+      final direct = await resolveCompanionTool(
+        '我想要听许巍的歌曲',
+        (_, _) => throw StateError('unexpected inference'),
+      );
+      expect(recordingQuery(direct!.title!), (artist: '许巍', title: ''));
+      final inferred = await resolveCompanionTool(
+        '今天想来点许巍',
+        (_, _) async => '{"tool":"play","artist":"许巍"}',
+      );
+      expect(recordingQuery(inferred!.title!), (artist: '许巍', title: ''));
+      expect(
+        await resolveCompanionTool(
+          '聊聊许巍的音乐',
+          (_, _) async => '{"tool":"none"}',
+        ),
+        isNull,
+      );
+      expect(
+        await resolveCompanionTool(
+          '聊聊许巍的音乐',
+          (_, _) async => '{"tool":"play","title":12}',
+        ),
+        isNull,
+      );
+    },
+  );
   test(
     'the companion follows the song or smile, and varies a repeated opening',
     () {

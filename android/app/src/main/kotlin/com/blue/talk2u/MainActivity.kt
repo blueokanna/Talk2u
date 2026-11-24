@@ -1678,6 +1678,7 @@ class MainActivity : FlutterActivity() {
         // reloads it.
         llmExecutor.execute { llmRuntime.trim(level) }
         if (MemoryTrimPolicy.shouldReleaseModels(level)) {
+            cameraObservation?.stop("memory_pressure")
             // Under critical pressure the QNN/ORT sessions are released as well;
             // the next utterance re-creates them from the on-disk context cache.
             mossExecutor.execute(::closeMossEngine)

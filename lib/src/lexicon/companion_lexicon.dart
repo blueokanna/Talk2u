@@ -1,6 +1,11 @@
 import 'package:talk2u/src/lexicon/song_score.dart';
 
-enum PerformanceKind { dance, song, replay, catalog }
+enum PerformanceKind { dance, song, replay, catalog, stop, observe }
+
+final companionToolTopic = RegExp(
+  r'歌|曲|音乐|唱|播放|放点|来点|听听|跳舞|摄像头|镜头|看看我|看我|表情|\b(song|music|play|sing|camera|look at me|expression|dance)\b',
+  caseSensitive: false,
+);
 
 class CompanionPerformance {
   const CompanionPerformance._(this.kind, [this.title, this.selected]);
@@ -16,6 +21,8 @@ class CompanionPerformance {
   static const song = CompanionPerformance._(PerformanceKind.song);
   static const replay = CompanionPerformance._(PerformanceKind.replay);
   static const catalog = CompanionPerformance._(PerformanceKind.catalog);
+  static const stop = CompanionPerformance._(PerformanceKind.stop);
+  static const observe = CompanionPerformance._(PerformanceKind.observe);
 }
 
 const sungVowel = '啦。';
@@ -47,7 +54,7 @@ final _catalog = RegExp(
 final _zhTitle = RegExp(
   '^$_prefix(?:唱|哼|播放|点播|点歌|放(?=一首|首|《|[a-zA-Z\\s])|来一首|点(?:一首|首)|(?:我)?想听(?=《|一首))(?:一首|一支|一曲|首|支|个)?\\s*(.*?)$_suffix',
 );
-final _wantToHear = RegExp('^(?:我)?想听\\s*(.*?)$_suffix');
+final _wantToHear = RegExp('^(?:我)?想(?:要)?听(?:一首|首)?\\s*(.*?)$_suffix');
 final _discussion = RegExp(r'^(?:歌[的有时是很能不真好比]|得|过|功|法|片|戏的)');
 final _quotedTitle = RegExp(r'''^(?:《(.+)》|“(.+)”|"(.+)"|'(.+)')$''');
 String _unquoteTitle(String raw) {
@@ -69,6 +76,18 @@ final _enTitle = RegExp(
 CompanionPerformance? performanceRequest(String text) {
   final value = text.trim();
   if (value.length > 350) return null;
+  if (RegExp(
+    r'^(?:请|帮我)?(?:打开摄像头|看看我(?:的表情)?|看一下我的表情|look at me|turn on the camera)[。！!.\s]*$',
+    caseSensitive: false,
+  ).hasMatch(value)) {
+    return CompanionPerformance.observe;
+  }
+  if (RegExp(
+    r'^(?:暂停播放|停止播放|关掉音乐|别放了|stop (?:the )?music|stop playback)[。！!.\s]*$',
+    caseSensitive: false,
+  ).hasMatch(value)) {
+    return CompanionPerformance.stop;
+  }
   if (_dance.hasMatch(value)) return CompanionPerformance.dance;
   if (_again.hasMatch(value)) return CompanionPerformance.replay;
   if (_another.hasMatch(value)) return CompanionPerformance.song;
