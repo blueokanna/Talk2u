@@ -6,6 +6,8 @@ import 'package:provider/provider.dart';
 import 'package:talk2u/l10n/generated/app_localizations.dart';
 import 'package:talk2u/src/pages/chat_page.dart';
 import 'package:talk2u/src/state/chat_state.dart';
+import 'package:talk2u/src/widgets/live2d_avatar.dart';
+import 'package:talk2u/src/widgets/message_bubble.dart';
 
 class _OpeningChat extends ChatState {
   final questions = <String>[];
@@ -21,6 +23,37 @@ class _OpeningChat extends ChatState {
 }
 
 void main() {
+  testWidgets('streaming updates the visible reply independently of the avatar', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    final state = _OpeningChat();
+    try {
+      await tester.pumpWidget(ChangeNotifierProvider<ChatState>.value(
+        value: state,
+        child: const MaterialApp(locale: Locale('en'), localizationsDelegates: AppLocalizations.localizationsDelegates, supportedLocales: AppLocalizations.supportedLocales, home: ChatPage()),
+      ));
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.forum_outlined));
+      await tester.pumpAndSettle();
+      state.startStreaming();
+      state.appendStreamingContent('first');
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump();
+      final avatar = tester.widget(find.byType(Live2dAvatar));
+      state.appendStreamingContent(' second');
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump();
+      expect(tester.widget<MessageBubble>(find.byType(MessageBubble)).content, 'first second');
+      expect(tester.widget(find.byType(Live2dAvatar)), same(avatar));
+      state.endStreaming();
+      await tester.pump();
+      expect(find.byType(MessageBubble), findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      state.dispose();
+      debugDefaultTargetPlatformOverride = null;
+    }
+  });
+
   for (final typing in [false, true]) {
     testWidgets('first greeting respects an active composer (typing=$typing)', (
       tester,

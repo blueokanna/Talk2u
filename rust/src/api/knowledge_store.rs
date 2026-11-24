@@ -665,6 +665,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn updates_legacy_facts_without_rebuilding_the_unused_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = KnowledgeStore::new(dir.path().to_str().unwrap());
+        let facts = KnowledgeStore::parse_extracted_facts(
+            r#"[{"content":"我叫小夏","category":"identity","entities":["小夏"],"context":"用户介绍自己"}]"#,
+            7,
+        );
+        let legacy = serde_json::to_vec_pretty(&facts).unwrap();
+        let path = store.facts_path("chat").unwrap();
+        let index = store.index_path("chat").unwrap();
+        fs::write(&path, &legacy).unwrap();
+        fs::write(&index, "{}").unwrap();
+        let ids = vec![facts[0].id.clone()];
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| store.record_hits("chat", &ids).unwrap());
+            }
+        });
+        let mut loaded = store.load_facts("chat").unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].hit_count, facts[0].hit_count + 4);
+        loaded[0].hit_count = facts[0].hit_count;
+        loaded[0].last_confirmed_at = facts[0].last_confirmed_at;
+        assert_eq!(serde_json::to_vec_pretty(&loaded).unwrap(), legacy);
+        assert!(!index.exists());
+        assert!(fs::metadata(path).unwrap().len() < legacy.len() as u64);
+    }
+
+    #[test]
     fn test_category_weight() {
         assert!(
             KnowledgeStore::category_weight(&FactCategory::Identity)
