@@ -73,8 +73,10 @@ class ReferenceAnchoredEchoGate {
   static const _frameMilliseconds = 20;
 
   final _referenceHistory = <double>[];
+  double? _residualGain;
   double _noiseFloor = 0.004;
   int _voicedMilliseconds = 0;
+  int _dipMilliseconds = 0;
   int _echoHoldoffMilliseconds = 0;
   TurnTakingSnapshot _last = const TurnTakingSnapshot(
     decision: TurnTakingDecision.quiet,
@@ -88,8 +90,10 @@ class ReferenceAnchoredEchoGate {
 
   void reset() {
     _referenceHistory.clear();
+    if (_residualGain != null) _residualGain = leakFactor;
     _noiseFloor = 0.004;
     _voicedMilliseconds = 0;
+    _dipMilliseconds = 0;
     _echoHoldoffMilliseconds = 0;
   }
 
@@ -125,7 +129,7 @@ class ReferenceAnchoredEchoGate {
     }
     final referencePeak = _referenceHistory.reduce(math.max);
 
-    final expectedEcho = leakFactor * referencePeak;
+    final expectedEcho = (_residualGain ?? leakFactor) * referencePeak;
     final threshold = math.max(
       math.max(minimumThreshold, _noiseFloor * noiseMultiplier),
       expectedEcho * relativeMargin + echoMargin,
@@ -137,6 +141,7 @@ class ReferenceAnchoredEchoGate {
 
     var decision = TurnTakingDecision.quiet;
     if (observedRms > threshold) {
+      _dipMilliseconds = 0;
       _voicedMilliseconds += _frameMilliseconds;
       decision = _voicedMilliseconds >= holdMilliseconds
           ? TurnTakingDecision.bargeIn
@@ -144,8 +149,23 @@ class ReferenceAnchoredEchoGate {
           ? TurnTakingDecision.echo
           : TurnTakingDecision.quiet;
     } else {
-      // The hold is continuous speech, not a leaky count of isolated bursts.
-      _voicedMilliseconds = 0;
+      // A syllable can dip below the onset threshold while remaining above
+      // the measured echo. Allow at most two such frames, without counting
+      // them as voice. Silence and ordinary playback still reset immediately.
+      _dipMilliseconds += _frameMilliseconds;
+      if (_dipMilliseconds > 40 ||
+          observedRms <=
+              math.max(_noiseFloor * 2, expectedEcho + echoMargin / 2)) {
+        _voicedMilliseconds = 0;
+      }
+      // Estimate the gain of the *cancelled* signal for this capture route.
+      // A fixed upper bound times a loud reference can exceed even the peak
+      // level of the person talking. Only learn from frames below onset.
+      final gain = _residualGain;
+      if (gain != null && reference > 0.05 && _voicedMilliseconds == 0) {
+        final ratio = (observedRms / referencePeak).clamp(0.02, leakFactor);
+        _residualGain = gain + 0.05 * (ratio - gain);
+      }
       if (observedRms > expectedEcho * 0.6 && expectedEcho > minimumThreshold) {
         decision = TurnTakingDecision.echo;
         _echoHoldoffMilliseconds = 240;
@@ -172,6 +192,7 @@ class ReferenceAnchoredEchoGate {
   /// gate only needs to catch what is left.
   void bindHardwareEchoCancellation(bool verified) {
     leakFactor = verified ? 0.18 : 0.55;
+    _residualGain = verified ? leakFactor : null;
   }
 }
 
@@ -184,7 +205,7 @@ class ReferenceAnchoredEchoGate {
 /// without penalising a user who genuinely repeats a short phrase.
 class SelfEchoTranscriptFilter {
   SelfEchoTranscriptFilter({
-    this.similarityThreshold = 0.6,
+    this.similarityThreshold = 0.72,
     this.maxSegments = 4,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
@@ -192,32 +213,61 @@ class SelfEchoTranscriptFilter {
   final double similarityThreshold;
   final int maxSegments;
   final DateTime Function() _clock;
-  final _segments = <({String text, DateTime at})>[];
+  final _segments = <_PlaybackText>[];
 
   void rememberSpoken(String text) {
+    beginPlayback(text)();
+  }
+
+  VoidCallback beginPlayback(String text) {
     final normalized = _normalize(text);
-    if (normalized.length < 4) return;
-    _segments.add((text: normalized, at: _clock()));
+    final segment = _PlaybackText(normalized, _clock());
+    _segments.add(segment);
     if (_segments.length > maxSegments) {
       _segments.removeRange(0, _segments.length - maxSegments);
     }
+    return () => segment.end = _clock();
   }
 
   void clear() => _segments.clear();
 
+  static const _tail = Duration(milliseconds: 450);
+  bool get inEchoTail {
+    if (_segments.isEmpty) return false;
+    final end = _segments.last.end;
+    return end == null || _clock().difference(end) <= _tail;
+  }
+
   bool isSelfEcho(
     String transcript, {
     Duration horizon = const Duration(seconds: 8),
+    DateTime? captureStart,
+    DateTime? captureEnd,
   }) {
     final normalized = _normalize(transcript);
-    if (normalized.length < 6) return false;
-    final cutoff = _clock().subtract(horizon);
+    if (normalized.isEmpty) return false;
+    final cutoff = captureStart?.subtract(_tail) ?? _clock().subtract(horizon);
+    final matched = StringBuffer();
     for (final segment in _segments) {
-      if (segment.at.isBefore(cutoff)) continue;
-      if (segment.text.contains(normalized) && normalized.length >= 8) {
+      if ((segment.end?.isBefore(cutoff) ?? false) ||
+          (captureEnd?.isBefore(segment.start) ?? false)) {
+        continue;
+      }
+      matched.write(segment.text);
+    }
+    final reference = matched.toString();
+    if (normalized.length < 4) {
+      return captureStart != null && reference.contains(normalized);
+    }
+    if (reference.contains(normalized)) return true;
+    // A clipped ASR fragment should be compared to a passage of similar length.
+    if (normalized.length < 6 || reference.isEmpty) return false;
+    final size = math.min(normalized.length, reference.length);
+    for (var i = 0; i <= reference.length - size; i++) {
+      if (_dice(reference.substring(i, i + size), normalized) >=
+          similarityThreshold) {
         return true;
       }
-      if (_dice(segment.text, normalized) >= similarityThreshold) return true;
     }
     return false;
   }
@@ -251,4 +301,11 @@ class SelfEchoTranscriptFilter {
     }
     return result;
   }
+}
+
+class _PlaybackText {
+  _PlaybackText(this.text, this.start);
+  final String text;
+  final DateTime start;
+  DateTime? end;
 }

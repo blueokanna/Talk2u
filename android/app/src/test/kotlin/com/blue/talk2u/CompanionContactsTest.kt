@@ -15,4 +15,13 @@ class CompanionContactsTest {
         val evening = morning.plusHours(13).plusMinutes(59)
         assertEquals(evening, CompanionContacts.allowed(evening, true))
     }
+
+    @Test fun requestedPauseStillRespectsNightHours() {
+        val evening = ZonedDateTime.parse("2026-11-23T21:30:00+08:00[Asia/Shanghai]")
+        val resume = evening.plusHours(3)
+        val morning = resume.withHour(8).withMinute(0)
+        assertEquals(morning, CompanionContacts.eligible(evening, true, resume.toInstant().toEpochMilli()))
+        assertEquals(resume, CompanionContacts.eligible(evening, false, resume.toInstant().toEpochMilli()))
+        assertEquals(morning.plusHours(1), CompanionContacts.eligible(morning.plusHours(1), true, resume.toInstant().toEpochMilli()))
+    }
 }

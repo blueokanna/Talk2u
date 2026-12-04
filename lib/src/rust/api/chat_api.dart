@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `active_generations`, `create_engine`, `get_config_manager`, `get_conversation_store`, `get_data_path`, `persist_interrupted_reply`, `record`, `register_generation`, `resolve_chat_model`, `run_until_cancelled`, `unregister_generation`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ActiveGeneration`, `GenerationRegistration`, `PartialReply`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `drop`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `drop`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`
 
 Future<bool> cancelGeneration({required String conversationId}) => RustLib
@@ -196,6 +196,8 @@ Stream<ChatStreamEvent> sendMessage({
   required String model,
   required bool enableThinking,
   String? runtimeContext,
+  String? persona,
+  required bool spoken,
 }) => RustLib.instance.api.crateApiChatApiSendMessage(
   conversationId: conversationId,
   content: content,
@@ -203,18 +205,22 @@ Stream<ChatStreamEvent> sendMessage({
   model: model,
   enableThinking: enableThinking,
   runtimeContext: runtimeContext,
+  persona: persona,
+  spoken: spoken,
 );
 
 Stream<ChatStreamEvent> regenerateResponse({
   required String conversationId,
   required String providerId,
   String? runtimeContext,
+  String? persona,
   required String model,
   required bool enableThinking,
 }) => RustLib.instance.api.crateApiChatApiRegenerateResponse(
   conversationId: conversationId,
   providerId: providerId,
   runtimeContext: runtimeContext,
+  persona: persona,
   model: model,
   enableThinking: enableThinking,
 );

@@ -26,9 +26,11 @@ class NativeMossRuntime private constructor(private val handle: AtomicLong) : Cl
         val elapsedMs: Long,
         val prefillMs: Long,
         val decodeMs: Long,
+        val samplerMs: Long,
         val codecMs: Long,
         val htpBusyMs: Long,
         val provider: String,
+        val rmsEnvelope: FloatArray,
     )
 
     data class Telemetry(
@@ -45,6 +47,8 @@ class NativeMossRuntime private constructor(private val handle: AtomicLong) : Cl
         voice: String,
         maxFrames: Int,
         seed: Long,
+        parallelCodec: Boolean,
+        collectEnvelope: Boolean,
         cancellation: AtomicBoolean,
     ): SynthesisResult {
         require(text.isNotBlank()) { "Text cannot be empty" }
@@ -52,8 +56,12 @@ class NativeMossRuntime private constructor(private val handle: AtomicLong) : Cl
         val current = handle.get()
         check(current != 0L) { "MOSS runtime is closed" }
         val payload = JSONObject(
-            nativeRun(current, text.trim(), outputFile.absolutePath, voice, maxFrames, seed, cancellation),
+            nativeRun(
+                current, text.trim(), outputFile.absolutePath, voice, maxFrames, seed,
+                parallelCodec, collectEnvelope, cancellation,
+            ),
         )
+        val envelope = payload.getJSONArray("rmsEnvelope")
         return SynthesisResult(
             outputFile = File(payload.getString("outputPath")),
             sampleRate = payload.getInt("sampleRate"),
@@ -63,9 +71,11 @@ class NativeMossRuntime private constructor(private val handle: AtomicLong) : Cl
             elapsedMs = payload.getLong("elapsedMs"),
             prefillMs = payload.getLong("prefillMs"),
             decodeMs = payload.getLong("decodeMs"),
+            samplerMs = payload.getLong("samplerMs"),
             codecMs = payload.getLong("codecMs"),
             htpBusyMs = payload.getLong("htpBusyMs"),
             provider = payload.getString("provider"),
+            rmsEnvelope = FloatArray(envelope.length()) { envelope.getDouble(it).toFloat() },
         )
     }
 
@@ -192,9 +202,11 @@ class NativeMossRuntime private constructor(private val handle: AtomicLong) : Cl
             text: String,
             outputPath: String,
             voice: String,
-            maxFrames: Int,
-            seed: Long,
-            cancellation: AtomicBoolean,
+        maxFrames: Int,
+        seed: Long,
+        parallelCodec: Boolean,
+        collectEnvelope: Boolean,
+        cancellation: AtomicBoolean,
         ): String
 
         @JvmStatic

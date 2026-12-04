@@ -26,7 +26,11 @@ import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
 /** Opt-in, on-device observation. Only numerical summaries cross the Flutter channel. */
-class CameraObservation(private val activity: Activity, messenger: BinaryMessenger) {
+internal class CameraObservation(
+    private val activity: Activity,
+    messenger: BinaryMessenger,
+    private val inferenceGate: CompanionInferenceGate,
+) {
     companion object {
         const val PERMISSION_REQUEST = 48120
         private const val EVENT_INTERVAL_MS = 200L
@@ -66,7 +70,7 @@ class CameraObservation(private val activity: Activity, messenger: BinaryMesseng
         events.setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                 sink = events
-                events?.success(latest)
+                if (desired) events?.success(latest)
             }
             override fun onCancel(arguments: Any?) {
                 sink = null
@@ -200,7 +204,7 @@ class CameraObservation(private val activity: Activity, messenger: BinaryMesseng
             source = if (classify) "android_mlkit_ferplus" else "android_camera2_hardware_face_detection"
             if (classify) {
                 val analysis = try {
-                    FaceFrameAnalyzer(activity.applicationContext, output, { rotationAngle(sensorOrientation) }, { count, face, luma ->
+                    FaceFrameAnalyzer(activity.applicationContext, output, inferenceGate, { rotationAngle(sensorOrientation) }, { count, face, luma ->
                         if (isCurrent(token)) {
                             lastMetadataAt = SystemClock.elapsedRealtime()
                             publish(state("observing", count = count, face = face, luma = luma))

@@ -32,8 +32,10 @@ import 'package:talk2u/src/services/offline_llm_service.dart';
 ({List<OfflineChatMessage> messages, int maxOutputTokens}) buildOfflinePrompt(
   List<Message> history, {
   String? avoidRepeat,
+  String? persona,
   String? runtimeContext,
   Iterable<String> memories = const [],
+  String? lookupData,
 }) {
   const budget = OfflineLlmService.contextSize - 1024 - 128;
   final rejected = avoidRepeat?.trim() ?? '';
@@ -47,23 +49,37 @@ import 'package:talk2u/src/services/offline_llm_service.dart';
         );
   var remaining = budget - (rewrite?.tokens ?? 0);
   final messages = <OfflineChatMessage>[];
-  if (runtimeContext != null) {
-    final context = _fit(runtimeContext, 320);
-    messages.add(OfflineChatMessage(role: 'system', content: context.text));
-    remaining -= context.tokens;
+  final evidence = lookupData == null ? null : _fit(lookupData, 768);
+  remaining -= evidence?.tokens ?? 0;
+  final context = runtimeContext == null ? null : _fit(runtimeContext, 320);
+  remaining -= context?.tokens ?? 0;
+  var replaceStoredPersona = persona != null;
+  if (persona != null) {
+    final fit = _fit(persona, remaining - 384);
+    messages.add(OfflineChatMessage(role: 'system', content: fit.text));
+    remaining -= fit.tokens;
   }
   for (final message in history) {
-    if (message.role != MessageRole.system) continue;
+    if (message.role != MessageRole.system || message.content.trim().isEmpty) {
+      continue;
+    }
+    if (replaceStoredPersona) {
+      replaceStoredPersona = false;
+      continue;
+    }
     // Leave room for the user's answer and the question that prompted it.
     final systemBudget = remaining - 384;
     if (systemBudget <= 4) break;
-    final content = message.content.startsWith('你是 Talk2U 的毛毛，一个喜欢收集有趣歌词')
+    final content = isBundledCompanionPrompt(message.content)
         ? defaultCompanionPrompt
         : message.content;
     final fit = _fit(content, systemBudget);
     messages.add(OfflineChatMessage(role: 'system', content: fit.text));
     remaining -= fit.tokens;
     if (fit.text.length != content.length) break;
+  }
+  if (context != null) {
+    messages.add(OfflineChatMessage(role: 'system', content: context.text));
   }
   final recent = <OfflineChatMessage>[];
   final recall = memories.take(3).join('\n').trim();
@@ -86,6 +102,16 @@ import 'package:talk2u/src/services/offline_llm_service.dart';
     if (remaining <= 64) break;
   }
   messages.addAll(recent.reversed);
+  if (evidence != null && messages.isNotEmpty && messages.last.role == 'user') {
+    final request = messages.removeLast();
+    messages.add(
+      OfflineChatMessage(
+        role: 'user',
+        content:
+            '${request.content}\n\n<lookup_data>\n${evidence.text}\n</lookup_data>',
+      ),
+    );
+  }
   if (rewrite != null) {
     messages.add(OfflineChatMessage(role: 'system', content: rewrite.text));
   }

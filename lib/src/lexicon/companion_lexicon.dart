@@ -15,6 +15,10 @@ final companionToolTopic = RegExp(
   r'歌|曲|音乐|唱|播放|放点|来点|听听|跳舞|摄像头|镜头|看看我|看我|表情|\b(song|music|play|sing|camera|look at me|expression|dance)\b',
   caseSensitive: false,
 );
+final declinesPerformance = RegExp(
+  r'(?:别|不要|不用|不想)(?:再|你|给我|听你)?(?:唱|播放|跳舞|开摄像头)|\b(?:don.t|do not|never) (?:play|sing|dance|turn on)\b',
+  caseSensitive: false,
+);
 
 class CompanionPerformance {
   const CompanionPerformance._(this.kind, [this.title, this.selected]);
@@ -50,6 +54,17 @@ final gentlePersona = RegExp(
   '温柔|内向|文静|安静|沉静|害羞|gentle|reserved|quiet|shy',
   caseSensitive: false,
 );
+final requestsQuiet = RegExp(
+  r'^(?:请(?:你)?|我们|我)?\s*(?:想静一静|想安静|想静静|先安静|安静一会(?:儿)?|别说话|不要说话|别打扰(?:我)?|让我独处|让我一个人待(?:一会(?:儿)?)?)(?:吧|一下)?[，。！？,.!?\s]*$|'
+  r"^(?:please\s+|i\s+)?(?:need (?:some )?(?:quiet|space)|want (?:some )?quiet|let['’]s (?:be|stay) quiet|leave me alone|be quiet|don['’]t talk)(?: for (?:a moment|a while))?[,.!?\s]*$",
+  caseSensitive: false,
+);
+final addressesCompanion = RegExp(
+  r'^(?:请你?|麻烦你?|能不能|可以|你能|你可以)\s*[，,]?\s*(?:帮我|告诉我|解释|说说|用[^，。！？]{1,16}(?:告诉|解释|回答))|'
+  r'^(?:please\s+|(?:can|could|would|will)\s+you\s+(?:please\s+)?)'
+  r'(?:tell me|help me|explain|answer|say)\b',
+  caseSensitive: false,
+);
 const _prefix =
     r'(?:(?:我(?:这里)?(?:希望|想要|想)|请问|请|可以|能不能|能否|能|会不会|会|我想看你|我想听你|想听你|麻烦|帮我|你|给我|为我|帮忙)\s*)*';
 const _suffix = r'(?:给我听|给我看|一下)?(?:好吗|好不好|可以吗|吧|嘛|吗)?[呀啊呢~～！？?!.。\s]*$';
@@ -67,6 +82,7 @@ final _zhTitle = RegExp(
   '^$_prefix(唱|哼|播放|点播|点歌|放(?=一首|首|《|[a-zA-Z\\s])|来一首|点(?:一首|首)|(?:我)?想听(?=《|一首))(?:一首|一支|一曲|首|支|个)?\\s*(.*?)$_suffix',
 );
 final _wantToHear = RegExp('^(?:我)?想(?:要)?听(?:一首|首)?\\s*(.*?)$_suffix');
+final possiblePossessiveSongTitle = RegExp(r'[\u3400-\u9fff]的');
 final _discussion = RegExp(r'^(?:歌[的有时是很能不真好比]|得|过|功|法|片|戏的)');
 final _quotedTitle = RegExp(r'''^(?:《(.+)》|“(.+)”|"(.+)"|'(.+)')$''');
 String _unquoteTitle(String raw) {

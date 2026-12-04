@@ -79,6 +79,26 @@ void main() {
       expect(gate.last.voicedMilliseconds, 0);
     });
 
+    test('a quiet command above calibrated AEC leakage can interrupt', () {
+      final gate = ReferenceAnchoredEchoGate()
+        ..bindHardwareEchoCancellation(true);
+      TurnTakingSnapshot frame(double rms) => gate.evaluate(
+        observedRms: rms,
+        referenceAmplitude: .23,
+        playbackActive: true,
+      );
+      for (var i = 0; i < 75; i++) {
+        expect(
+          frame(i % 6 == 0 ? .021 : .005).decision,
+          isNot(TurnTakingDecision.bargeIn),
+        );
+      }
+      for (final rms in [.033, .031, .035, .015, .032, .034, .031]) {
+        expect(frame(rms).decision, isNot(TurnTakingDecision.bargeIn));
+      }
+      expect(frame(.033).decision, TurnTakingDecision.bargeIn);
+    });
+
     test('silence keeps the noise floor low and stays quiet', () {
       final gate = ReferenceAnchoredEchoGate();
       TurnTakingSnapshot? snapshot;
@@ -95,6 +115,31 @@ void main() {
   });
 
   group('SelfEchoTranscriptFilter', () {
+    test('delayed decode follows capture time across two spoken chunks', () {
+      var now = DateTime(2026);
+      final filter = SelfEchoTranscriptFilter(clock: () => now);
+      final finish = filter.beginPlayback('我们准备出发');
+      now = now.add(const Duration(seconds: 12));
+      final start = now;
+      finish();
+      final finishNext = filter.beginPlayback('去海边散步');
+      now = now.add(const Duration(seconds: 1));
+      final end = now;
+      finishNext();
+      now = now.add(const Duration(seconds: 20));
+      expect(
+        filter.isSelfEcho('准备出发去海边', captureStart: start, captureEnd: end),
+        isTrue,
+      );
+      expect(
+        filter.isSelfEcho('出发', captureStart: start, captureEnd: end),
+        isTrue,
+      );
+      expect(
+        filter.isSelfEcho('出发', captureStart: now, captureEnd: now),
+        isFalse,
+      );
+    });
     test('rejects the recognizer echoing the agent own sentence', () {
       final filter = SelfEchoTranscriptFilter()
         ..rememberSpoken('今天外面下着小雨，我们改天再去海边吧。');

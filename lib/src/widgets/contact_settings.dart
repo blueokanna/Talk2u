@@ -3,6 +3,18 @@ import 'package:path_provider/path_provider.dart';
 import 'package:talk2u/l10n/generated/app_localizations.dart';
 import 'package:talk2u/src/services/contact_schedule.dart';
 
+String? _nextContact(BuildContext context, Map<String, dynamic> config) {
+  final timestamp = config['next'];
+  if (timestamp is! int) return null;
+  final due = DateTime.fromMillisecondsSinceEpoch(timestamp);
+  final format = MaterialLocalizations.of(context);
+  final time = format.formatTimeOfDay(
+    TimeOfDay.fromDateTime(due),
+    alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+  );
+  return '${format.formatShortDate(due)} $time';
+}
+
 Future<void> showContactSettings(
   BuildContext context,
   String id,
@@ -21,7 +33,10 @@ Future<void> showContactSettings(
       quiet = config['quiet'] != false,
       calls = config['calls'] == true;
   var timing = config['timing'] as String? ?? 'both';
-  final confirmed = await showDialog<bool>(
+  final next = _nextContact(context, config);
+  final notificationsOff = config['notifications'] == false;
+  final allowExactAlarms = config['exactAlarms'] == false;
+  final action = await showDialog<String>(
     context: context,
     builder: (context) => StatefulBuilder(
       builder: (context, update) => AlertDialog(
@@ -39,6 +54,21 @@ Future<void> showContactSettings(
               onChanged: (v) => update(() => enabled = v),
             ),
             if (enabled) ...[
+              Text(strings.contactBackground),
+              if (next != null && config['conversation'] == conversation) ...[
+                const SizedBox(height: 8),
+                Text(strings.contactNext(next)),
+              ],
+              if (notificationsOff) ...[
+                const SizedBox(height: 8),
+                Text(strings.contactPermission),
+                TextButton(
+                  onPressed: () =>
+                      Navigator.pop(context, 'notificationSettings'),
+                  child: Text(strings.contactOpenNotifications),
+                ),
+              ],
+              const SizedBox(height: 12),
               Text(strings.contactTiming),
               const SizedBox(height: 8),
               Wrap(
@@ -68,6 +98,11 @@ Future<void> showContactSettings(
                 value: calls,
                 onChanged: (v) => update(() => calls = v),
               ),
+              if (allowExactAlarms && config['enabled'] == true)
+                TextButton(
+                  onPressed: () => Navigator.pop(context, 'exactAlarmSettings'),
+                  child: Text(strings.contactExactAlarms),
+                ),
             ],
           ],
         ),
@@ -77,19 +112,29 @@ Future<void> showContactSettings(
             child: Text(MaterialLocalizations.of(context).cancelButtonLabel),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => Navigator.pop(context, 'save'),
             child: Text(MaterialLocalizations.of(context).saveButtonLabel),
           ),
         ],
       ),
     ),
   );
-  if (confirmed != true || !context.mounted) return;
+  if (action == null || !context.mounted) return;
+  if (action != 'save') {
+    await channel.invokeMethod<void>(action);
+    return;
+  }
   if (enabled && await channel.invokeMethod<bool>('permission') != true) {
     if (context.mounted) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(strings.contactPermission)));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(strings.contactPermission),
+          action: SnackBarAction(
+            label: strings.contactOpenNotifications,
+            onPressed: () => channel.invokeMethod<void>('notificationSettings'),
+          ),
+        ),
+      );
     }
     return;
   }
@@ -107,7 +152,26 @@ Future<void> showContactSettings(
     'persona': persona,
     'morning': strings.morningContact,
     'evening': strings.eveningContact,
+    'morningAlternatives': [
+      strings.morningContactNote,
+      strings.morningContactWarm,
+    ],
+    'eveningAlternatives': [
+      strings.eveningContactNote,
+      strings.eveningContactWarm,
+    ],
     'meeting': strings.meetingContact,
     'break': strings.breakContact,
   });
+  if (!enabled || !context.mounted) return;
+  final updated = await channel.invokeMapMethod<String, dynamic>('settings', {
+    'id': id,
+  });
+  if (!context.mounted || updated == null) return;
+  final planned = _nextContact(context, updated);
+  if (planned != null) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(strings.contactNext(planned))));
+  }
 }

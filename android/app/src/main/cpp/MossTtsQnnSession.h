@@ -5,6 +5,7 @@
 #include <onnxruntime_cxx_api.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -26,7 +27,7 @@ public:
         bool hardware_only = true;
         bool enable_context_cache = true;
         bool enable_htp_fp16 = true;
-        std::string htp_performance_mode = "burst";
+        std::string htp_performance_mode = "balanced";
         std::function<void(const std::string&)> progress_callback;
     };
 
@@ -38,9 +39,11 @@ public:
         int64_t elapsed_ms = 0;
         int64_t prefill_ms = 0;
         int64_t decode_ms = 0;
+        int64_t sampler_ms = 0;
         int64_t codec_ms = 0;
         int64_t htp_busy_ms = 0;
         std::string provider;
+        std::vector<float> rms_envelope;
 
         [[nodiscard]] std::string ToJson() const;
     };
@@ -57,15 +60,15 @@ public:
     [[nodiscard]] static std::vector<Ort::ConstEpDevice> EnsureQnnPlugin(
         const std::filesystem::path& native_library_dir);
 
-    SynthesisResult Synthesize(const std::string& text,
-                               const std::filesystem::path& output_path,
-                               const std::string& voice,
-                               int32_t max_frames,
-                               uint64_t seed,
+    SynthesisResult Synthesize(const std::string& text, const std::filesystem::path& output_path,
+                               const std::string& voice, int32_t max_frames, uint64_t seed,
+                               bool parallel_codec, bool collect_envelope,
                                const std::function<void()>& check_cancelled);
     [[nodiscard]] std::string TelemetryJson() const;
 
 private:
+    class PcmWriter;
+
     struct TtsConfig {
         int32_t n_vq = 0;
         int32_t audio_pad_token_id = 0;
@@ -94,10 +97,6 @@ private:
         std::vector<TensorBuffer> cache;
     };
 
-    struct LocalFrameResult {
-        bool should_continue = false;
-        std::vector<int32_t> frame;
-    };
 
     struct SessionHolder {
         std::string role;
@@ -140,7 +139,6 @@ private:
     SessionHolder prefill_;
     SessionHolder decode_;
     SessionHolder sampler_;
-    SessionHolder codec_;
 
     void RegisterQnnPlugin();
     void LoadDeploymentDigests();
@@ -152,7 +150,8 @@ private:
     SessionHolder CreateSession(const std::string& role,
                                 const std::filesystem::path& model_path,
                                 bool use_qnn,
-                                bool require_full_offload);
+                                bool require_full_offload,
+                                int32_t cpu_threads = CpuThreadCount());
     std::vector<Ort::Value> RunHtp(Ort::Session& session,
                                    const char* const* input_names,
                                    Ort::Value* inputs,
@@ -171,27 +170,19 @@ private:
     [[nodiscard]] InputRows BuildInputRows(const std::vector<int32_t>& text_tokens,
                                            const std::string& voice) const;
     [[nodiscard]] PrefillResult RunPrefill(const InputRows& rows);
-    [[nodiscard]] std::vector<std::vector<int32_t>> RunDecode(PrefillResult prefill,
-                                                              int32_t max_frames,
-                                                              uint64_t seed,
-                                const std::function<void()>& check_cancelled);
-    [[nodiscard]] LocalFrameResult RunLocalFrame(
-        const std::vector<float>& global_hidden,
-        const std::vector<std::unordered_set<int32_t>>& previous_tokens,
-        class RandomSource& random);
-    [[nodiscard]] std::vector<float> DecodeAudioTokens(
-        const std::vector<std::vector<int32_t>>& audio_tokens,
-        const std::function<void()>& check_cancelled);
+    [[nodiscard]] int32_t RunDecode(PrefillResult prefill, int32_t max_frames,
+        uint64_t seed, const std::function<void()>& check_cancelled,
+        std::chrono::steady_clock::duration& sampler_time,
+        const std::function<void(const int32_t*)>& emit);
+    [[nodiscard]] int64_t DecodeAudioTokens(PcmWriter& output, Ort::Session& codec,
+        const std::function<bool(int32_t*)>& read_frame);
 
     [[nodiscard]] std::vector<std::vector<int32_t>> TokenizeChunks(
         const std::string& text, const std::string& voice) const;
     [[nodiscard]] size_t PrefillSequenceCapacity() const;
     static std::vector<int64_t> TensorShape(const Ort::Value& value);
-    static size_t TensorElementCount(const Ort::Value& value);
-    static std::vector<float> CopyFloatTensor(const Ort::Value& value);
-    static std::vector<int32_t> CopyIntTensor(const Ort::Value& value);
-    static void WritePcm16(std::ostream& output, const std::vector<float>& samples);
-    static void WriteSilence(std::ostream& output, size_t sample_frames, uint16_t channels);
+    static std::vector<float> CopyFloatTensor(const Ort::Value& value, size_t offset, size_t count);
+    static void CopyIntTensor(const Ort::Value& value, int32_t* result, size_t count);
     static void WriteWavHeader(std::fstream& output, int32_t sample_rate, uint16_t channels,
                                int64_t sample_frames);
 };

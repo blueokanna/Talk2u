@@ -85,10 +85,8 @@ class RecorderPcmCapture implements PcmCapture {
     );
     _subscription = stream.listen(
       _controller.add,
-      onError: (Object error) => _capabilities = AudioCaptureCapabilities(
-        source: 'record',
-        lastError: error.toString(),
-      ),
+      onError: _controller.addError,
+      onDone: () => _controller.addError(StateError('Microphone stream ended')),
       cancelOnError: true,
     );
     _capabilities = const AudioCaptureCapabilities(source: 'record');
@@ -97,12 +95,13 @@ class RecorderPcmCapture implements PcmCapture {
 
   @override
   Future<void> stop() async {
-    await _subscription?.cancel();
-    _subscription = null;
     try {
       await _recorder.stop();
     } on Object catch (_) {
       // The recorder throws when it was already stopped by an error path.
+    } finally {
+      await _subscription?.cancel();
+      _subscription = null;
     }
   }
 
@@ -185,6 +184,11 @@ class FullDuplexPcmCapture implements PcmCapture {
       onError: (Object error, StackTrace stack) {
         if (!_disposed && !_controller.isClosed) {
           _controller.addError(error, stack);
+        }
+      },
+      onDone: () {
+        if (!_disposed) {
+          _controller.addError(StateError('Microphone stream ended'));
         }
       },
     );

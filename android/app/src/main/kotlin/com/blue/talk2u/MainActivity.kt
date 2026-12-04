@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.StatFs
 import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
@@ -19,6 +21,9 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 import org.json.JSONArray
@@ -50,9 +55,17 @@ class MainActivity : FlutterActivity() {
     private val mossExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "talk2u-moss-tts").apply { priority = Thread.NORM_PRIORITY - 1 }
     }
-    private val llmExecutor = Executors.newSingleThreadExecutor { runnable ->
+    private val llmExecutor = ScheduledThreadPoolExecutor(1) { runnable ->
         Thread(runnable, "talk2u-qwen3").apply { priority = Thread.NORM_PRIORITY - 1 }
+    }.apply {
+        removeOnCancelPolicy = true
+        setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
     }
+    private val llmControlExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "talk2u-qwen3-control")
+    }
+    private var llmIdleRelease: ScheduledFuture<*>? = null
+    private var llmReleaseDelaySeconds = 90L
     private val asrExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "talk2u-sensevoice-qnn").apply { priority = Thread.NORM_PRIORITY - 1 }
     }
@@ -75,18 +88,32 @@ class MainActivity : FlutterActivity() {
     private var pendingLlmImportKind: ArtifactKind? = null
     private var pendingLlmImportPreset: ModelPreset? = null
     private val acceleratorTelemetrySampler = AcceleratorTelemetry.Sampler()
-    private val fullDuplexAudio by lazy { FullDuplexAudioCapture(applicationContext) }
+    private val fullDuplexAudio = FullDuplexAudioCapture()
+    private val companionInferenceGate = CompanionInferenceGate()
     private var cameraObservation: CameraObservation? = null
     private var recordings: RecordingLibrary? = null
 
+    private var photoDay: PhotoDayLookup? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        registerAppLookup(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
+        photoDay = PhotoDayLookup(this, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "talk2u/background_audio").setMethodCallHandler { call, result ->
             val service = Intent(this, CompanionAudioService::class.java)
             try {
                 when (call.method) {
-                    "start" -> startForegroundService(service.putExtra("microphone", call.argument<Boolean>("microphone") == true)
-                        .putExtra("label", call.argument<String>("label")))
+                    "start" -> {
+                        val receiver = object : android.os.ResultReceiver(android.os.Handler(mainLooper)) {
+                            override fun onReceiveResult(resultCode: Int, resultData: android.os.Bundle?) {
+                                if (resultCode == 1) result.success(null)
+                                else result.error("background_audio", "Android denied the audio session", null)
+                            }
+                        }
+                        startForegroundService(service.putExtra("microphone", call.argument<Boolean>("microphone") == true)
+                            .putExtra("label", call.argument<String>("label")).putExtra("started", receiver))
+                        return@setMethodCallHandler
+                    }
                     "stop" -> stopService(service)
                     else -> { result.notImplemented(); return@setMethodCallHandler }
                 }
@@ -95,8 +122,13 @@ class MainActivity : FlutterActivity() {
         }
         contactChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "talk2u/contacts").apply {
             CompanionContacts.executor.execute {
-                contacts.restore()
-                contacts.scheduleRecovery()
+                try {
+                    contacts.restore(deliverOverdue = true)
+                } catch (error: Exception) {
+                    Log.w("Talk2UContacts", "Could not restore contacts on launch", error)
+                } finally {
+                    contacts.scheduleRecovery()
+                }
             }
             CompanionContacts.onDelivery = { id -> runOnUiThread { invokeMethod("delivered", id) } }
             setMethodCallHandler { call, result ->
@@ -108,7 +140,15 @@ class MainActivity : FlutterActivity() {
                                 permissionReply = result
                                 requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4291)
                             }
-                        } else result.success(getSystemService(android.app.NotificationManager::class.java).areNotificationsEnabled())
+                        } else result.success(contacts.notificationsEnabled())
+                    }
+                    "notificationSettings" -> {
+                        startActivity(contacts.notificationSettings())
+                        result.success(null)
+                    }
+                    "exactAlarmSettings" -> {
+                        if (Build.VERSION.SDK_INT >= 31) startActivity(contacts.exactAlarmSettings())
+                        result.success(null)
                     }
                     else -> CompanionContacts.executor.execute {
                         runCatching {
@@ -117,7 +157,15 @@ class MainActivity : FlutterActivity() {
                                 "settings" -> contacts.settings(id)
                                 "forgetCharacter" -> { contacts.forgetCharacter(id); null }
                                 "configure" -> { contacts.configure(call); null }
-                                "context" -> { contacts.rememberFeeling(id, call.argument<String>("conversation")!!, call.argument<String>("line")); null }
+                                "updateCharacter" -> {
+                                    contacts.updateCharacter(id, call.argument<String>("name")!!, call.argument<String>("persona")!!)
+                                    null
+                                }
+                                "context" -> {
+                                    contacts.rememberFeeling(id, call.argument<String>("conversation")!!,
+                                        call.argument<String>("line"), call.argument<Boolean>("quiet") == true)
+                                    null
+                                }
                                 "observe" -> { contacts.observe(id, call.argument<String>("conversation")!!, call.argument<String>("topic")!!, call.argument<Boolean>("resolved") == true); null }
                                 "forget" -> { contacts.forget(call.argument<String>("conversation")!!); null }
                                 else -> error("Unknown companion contact operation")
@@ -135,7 +183,7 @@ class MainActivity : FlutterActivity() {
             memoryChannelName,
         )
         cameraObservation?.close()
-        cameraObservation = CameraObservation(this, flutterEngine.dartExecutor.binaryMessenger)
+        cameraObservation = CameraObservation(this, flutterEngine.dartExecutor.binaryMessenger, companionInferenceGate)
         recordings?.close()
         recordings = RecordingLibrary(this, flutterEngine.dartExecutor.binaryMessenger)
         val qnnStatus = QnnRuntime.prepare(applicationContext)
@@ -213,6 +261,7 @@ class MainActivity : FlutterActivity() {
         llmRuntimeChannel
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "hasActiveNetwork" -> result.success(getSystemService(ConnectivityManager::class.java).activeNetwork != null)
                     "capabilities" -> llmExecutor.execute {
                         runCatching { llmRuntime.capabilities() }.fold(
                             onSuccess = { value -> deliverLlmResult(result) { result.success(value) } },
@@ -265,13 +314,14 @@ class MainActivity : FlutterActivity() {
                     }
                     "load" -> llmExecutor.execute {
                         val accelerator = call.argument<String>("accelerator")
-                        runCatching { llmRuntime.load(accelerator) }.fold(
+                        runCatching { companionInferenceGate.foreground { llmRuntime.load(accelerator) } }.fold(
                             onSuccess = { value -> deliverLlmResult(result) { result.success(value) } },
                             onFailure = { error ->
                                 Log.e("Talk2U/LLM", "Unable to load the on-device model", error)
                                 deliverLlmError(result, "load", error)
                             },
                         )
+                        scheduleLlmIdleRelease()
                     }
                     "generate" -> {
                         val messages: List<Pair<String, String>> =
@@ -292,22 +342,20 @@ class MainActivity : FlutterActivity() {
                         } else if (generationId == null || generationId <= 0) {
                             result.error("invalid_qwen3_generation", "Qwen3 generationId is invalid", null)
                         } else {
+                            llmRuntime.prepareGeneration()
                             llmExecutor.execute {
                                 runCatching {
-                                    llmRuntime.ensureLoaded(accelerator)
-                                    llmRuntime.generate(
-                                        messages,
-                                        maxTokens,
-                                        accelerator,
-                                    ) { text ->
-                                        deliverLlmResult(result) {
-                                            llmRuntimeChannel.invokeMethod(
-                                                "token",
-                                                mapOf(
-                                                    "generationId" to generationId,
-                                                    "text" to text,
-                                                ),
-                                            )
+                                    companionInferenceGate.foreground {
+                                        llmRuntime.generate(messages, maxTokens, accelerator) { text ->
+                                            deliverLlmResult(result) {
+                                                llmRuntimeChannel.invokeMethod(
+                                                    "token",
+                                                    mapOf(
+                                                        "generationId" to generationId,
+                                                        "text" to text,
+                                                    ),
+                                                )
+                                            }
                                         }
                                     }
                                 }.fold(
@@ -322,12 +370,16 @@ class MainActivity : FlutterActivity() {
                                         deliverLlmError(result, "generate", error)
                                     },
                                 )
+                                scheduleLlmIdleRelease()
                             }
                         }
                     }
                     "stop" -> {
-                        llmRuntime.stop()
-                        result.success(null)
+                        llmRuntime.requestStop()
+                        llmControlExecutor.execute {
+                            llmRuntime.stop()
+                            deliverLlmResult(result) { result.success(null) }
+                        }
                     }
                     "release" -> {
                         llmExecutor.execute {
@@ -355,7 +407,7 @@ class MainActivity : FlutterActivity() {
                         result.error("invalid_sensevoice_path", "The SenseVoice model path is unsafe", null)
                     } else {
                         asrExecutor.execute {
-                            runCatching { senseVoiceRuntime.load(root) }.fold(
+                            runCatching { companionInferenceGate.foreground { senseVoiceRuntime.load(root) } }.fold(
                                 onSuccess = { value ->
                                     deliverLlmResult(result) { result.success(value) }
                                 },
@@ -378,13 +430,15 @@ class MainActivity : FlutterActivity() {
                     val pcm = call.argument<ByteArray>("pcm16le")
                     if (root == null) {
                         result.error("invalid_sensevoice_path", "The SenseVoice model path is unsafe", null)
-                    } else if (pcm == null || pcm.isEmpty()) {
-                        result.error("invalid_sensevoice_audio", "The SenseVoice PCM audio is empty", null)
+                    } else if (pcm == null || pcm.isEmpty() || pcm.size % 2 != 0 || pcm.size > 16_000 * 60 * 2) {
+                        result.error("invalid_sensevoice_audio", "Expected up to 60 seconds of mono PCM16 at 16 kHz", null)
                     } else {
                         asrExecutor.execute {
                             runCatching {
-                                senseVoiceRuntime.load(root)
-                                senseVoiceRuntime.recognize(pcm)
+                                companionInferenceGate.foreground {
+                                    senseVoiceRuntime.load(root)
+                                    senseVoiceRuntime.recognize(pcm)
+                                }
                             }.fold(
                                 onSuccess = { value ->
                                     deliverLlmResult(result) { result.success(value) }
@@ -1473,6 +1527,7 @@ class MainActivity : FlutterActivity() {
         }
         val maxFrames = (arguments["maxFrames"] as? Number)?.toInt()?.coerceIn(1, 375) ?: 375
         val seed = (arguments["seed"] as? Number)?.toLong() ?: System.nanoTime()
+        val collectEnvelope = arguments["collectEnvelope"] == true
         mossCancellation.set(true)
         val cancellation = AtomicBoolean(false)
         mossCancellation = cancellation
@@ -1484,15 +1539,27 @@ class MainActivity : FlutterActivity() {
                     }
                     return@execute
                 }
-                val engine = mossEngine(modelRoot)
-                val synthesis = engine.synthesize(
-                    text = text,
-                    outputFile = outputFile,
-                    voice = voice,
-                    maxFrames = maxFrames,
-                    seed = seed,
-                    cancellation = cancellation,
-                )
+                val memory = getSystemService(ActivityManager::class.java)
+                val available = ActivityManager.MemoryInfo().also(memory::getMemoryInfo)
+                val power = getSystemService(PowerManager::class.java)
+                val thermalStatus = if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else null
+                val parallelCodec = !power.isPowerSaveMode &&
+                    (thermalStatus == null || thermalStatus < PowerManager.THERMAL_STATUS_MODERATE) &&
+                    !memory.isLowRamDevice && !available.lowMemory &&
+                    available.totalMem >= 7L * 1024 * 1024 * 1024 &&
+                    available.availMem - available.threshold >= 1024L * 1024 * 1024
+                val synthesis = companionInferenceGate.foreground {
+                    mossEngine(modelRoot).synthesize(
+                        text = text,
+                        outputFile = outputFile,
+                        voice = voice,
+                        maxFrames = maxFrames,
+                        seed = seed,
+                        parallelCodec = parallelCodec,
+                        collectEnvelope = collectEnvelope,
+                        cancellation = cancellation,
+                    )
+                }
                 if (cancellation.get()) {
                     outputFile.delete()
                     deliverMossResult(result) {
@@ -1504,7 +1571,8 @@ class MainActivity : FlutterActivity() {
                     Log.i(
                         "Talk2U/MOSS",
                         "synthesis provider=${synthesis.provider} elapsedMs=${synthesis.elapsedMs} " +
-                            "durationMs=${synthesis.durationMs} frames=${synthesis.generatedFrames}",
+                            "durationMs=${synthesis.durationMs} frames=${synthesis.generatedFrames} " +
+                            "parallelCodec=$parallelCodec thermalStatus=$thermalStatus",
                     )
                     result.success(
                         mapOf(
@@ -1514,10 +1582,12 @@ class MainActivity : FlutterActivity() {
                             "elapsedMs" to synthesis.elapsedMs,
                             "prefillMs" to synthesis.prefillMs,
                             "decodeMs" to synthesis.decodeMs,
+                            "samplerMs" to synthesis.samplerMs,
                             "codecMs" to synthesis.codecMs,
                             "htpBusyMs" to synthesis.htpBusyMs,
                             "generatedFrames" to synthesis.generatedFrames,
                             "provider" to synthesis.provider,
+                            "rmsEnvelope" to synthesis.rmsEnvelope,
                         ),
                     )
                 }
@@ -1626,6 +1696,24 @@ class MainActivity : FlutterActivity() {
         return path == root.path || path.startsWith(root.path + File.separator)
     }
 
+    private fun scheduleLlmIdleRelease() {
+        // This runs on the model executor, so eviction and generation are serialized.
+        llmIdleRelease?.cancel(false)
+        if (!activityDestroyed && llmRuntime.hasLoadedSession) {
+            llmIdleRelease = llmExecutor.schedule(
+                { llmRuntime.releaseIdleSession() }, llmReleaseDelaySeconds, TimeUnit.SECONDS,
+            )
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        llmExecutor.execute {
+            llmReleaseDelaySeconds = 90L
+            scheduleLlmIdleRelease()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         cameraObservation?.onResume()
@@ -1644,6 +1732,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onStop() {
         cameraObservation?.onStop()
+        llmExecutor.execute {
+            llmReleaseDelaySeconds = 30L
+            scheduleLlmIdleRelease()
+        }
         super.onStop()
     }
 
@@ -1653,11 +1745,14 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         if (cameraObservation?.onRequestPermissionsResult(requestCode, permissions, grantResults) == true) return
+        if (requestCode == PhotoDayLookup.REQUEST) { photoDay?.permissionResult(); return }
         if (requestCode == 4291) { permissionReply?.success(grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED); permissionReply = null; return }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        photoDay?.close()
+        photoDay = null
         cameraObservation?.close()
         cameraObservation = null
         super.cleanUpFlutterEngine(flutterEngine)
@@ -1697,6 +1792,9 @@ class MainActivity : FlutterActivity() {
         mossCancellation.set(true)
         mossExecutor.execute(::closeMossEngine)
         mossExecutor.shutdown()
+        llmRuntime.requestStop()
+        llmControlExecutor.execute { llmRuntime.stop() }
+        llmControlExecutor.shutdown()
         llmExecutor.execute { llmRuntime.close() }
         llmExecutor.shutdown()
         asrExecutor.execute { senseVoiceRuntime.close() }

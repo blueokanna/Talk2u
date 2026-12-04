@@ -16,14 +16,46 @@ Both screenshots were captured on a PLK110. The chat menu lets you switch avatar
 
 - **Chat and speech.** The default companion is 大肥鱼. Replies can include text faces and bundled stickers. Spoken replies use the dialogue at 1.18× speed and can start synthesis at the first clause. Online tracks are checked against the catalog duration before playback.
 - **Speakerphone calls.** Capture pauses during replies, songs and music playback by default and resumes afterwards. Tapping the avatar keeps the audio playing. To interrupt a spoken reply by voice, enable the option in chat settings before starting the next call. This requires an active Android echo canceller.
+- **Character stage.** Live2D uses the full chat body for its composition. Opening the transcript or keyboard crops the visible stage and touch area. In portrait, the transcript takes up less space while typing to keep the avatar’s face visible. On Android, the avatar occasionally glances away while idle, gives a slight nod when it starts listening, shifts its posture while thinking and moves subtly with the volume of its voice. The inline canvas is capped at 1,280 physical pixels on its longest edge and targets 60 fps. Full-screen mode uses the available resolution and can request a higher refresh rate.
 - **Music.** Type or say “Play a song by The Weeknd” or “我想要听许巍的歌曲”. The companion searches for the artist and starts playback. Ask for the next song, a replay or “Stop the music”. Both online and on-device models can select actions for other phrasings. Streaming requires a network connection. The app tries the primary GD Studio API and then the secondary site. Imported recordings play locally. Asking the character to sing “Twinkle, Twinkle, Little Star” uses the installed MOSS voice.
-- **Camera and expressions.** Download FER+ (35 MB) in Android settings, then ask “Look at me” and confirm camera access. The app uses the front camera for gaze following and local expression estimates. A sustained downturned expression can prompt the character to offer company. Only numerical observations leave the Android camera component. Low-memory devices with Camera2 face detection can follow face position after the model passes verification.
+- **Camera companionship.** Download FER+ (35 MB) in Android settings, then choose “Observe only” or “Observe and listen.” With listening enabled, capture continues while SenseVoice transcribes the previous segment. The on-device model uses the selected persona, recent dialogue and front-camera readings to decide when to speak or stay quiet. Both modes accept typed lookups. Observation dialogue and lookup results are cleared when the session ends.
+- **Agent actions.** Text, calls and observation support web search, launchable Android app lookup and photo lookup by date. A turn can combine up to three explicit lookups. Web results include source links, app inventories show the matching names and versions, and photo lookups require Android permission. “Export this conversation” writes saved messages and timestamps as UTF-8 text after you approve in the app and choose a destination in the system picker.
 - **Personal settings.** Online and offline chat receive the device's local time, UTC offset, app language and selected model. The gender setting defaults to male and can be changed to female.
-- **Scheduled messages.** Enable contact in the character’s chat options. Choose morning, evening or both, quiet hours and optional call invitations. Greetings are scheduled for 08:30 and 21:30 local time. Saying “I'm heading to a meeting” schedules a follow-up about two hours later. Saying the meeting is over cancels it. Tapping the notification opens the original conversation. Android may defer alarms, and force-stopping the app can suspend delivery until the next launch.
+- **Scheduled messages.** Enable contact in the character’s chat options and allow Android notifications. Choose morning or evening greetings, quiet hours and optional call invitations. The settings show the next planned contact. Greetings are scheduled for 08:30 and 21:30 local time. Saying “I'm heading to a meeting” schedules a follow-up about two hours later. Saying the meeting is over cancels it. “Leave me alone” pauses that character’s contacts for up to four hours. Sending another message can end the pause early. The character can use the current persona and recent dialogue to draft a short message or use a local line offline. Tapping the notification opens the original conversation. Android can wake the app after you leave it or swipe it away. If Android delays ordinary alarms, choose “Allow more timely delivery” in contact settings to open the system’s Alarms & reminders permission. Force Stop in Android settings suspends delivery until the next launch.
 - **Desktop GGUF.** Install a `llama-server` build for your hardware and run `python tools/serve_gguf.py path/to/model.gguf`. Connect to the local service in model settings and save. The default port is 8080. Pass `--device cpu` or a device reported by `llama-server --list-devices`. On Windows, Talk2U generated and saved replies using an RTX A4000 Laptop GPU (CUDA), Intel UHD Graphics (Vulkan) and an Intel i7-11850H CPU. MediaTek, Kirin, AMD, Intel NPU and Apple Silicon still need device validation.
 - **Character memory.** Online and offline replies can recall earlier conversations with the same character. Retrieval considers up to 24 user messages from each of the four most recent chats assigned to that character and selects up to three relevant excerpts. On the PLK110, Mao and DeepSeek were each given a different hiking password. In a new Mao chat, Huihui Q8_0 answered with Mao’s password on the NPU.
 
 ### PLK110 measurements
+
+On December 2, 2026, an earlier arm64 profile test app ran a paired MOSS benchmark on a OnePlus 15 (SM8850). Each build synthesized the same three texts twice using fixed seeds, yielding 2.64–5.20 seconds of audio per sample.
+
+| Measurement | Baseline | Optimized |
+| --- | ---: | ---: |
+| Time until WAV ready, median (range) | 5.62 s (3.89–6.02) | 4.01 s (2.84–4.39) |
+| Time until WAV ready / audio duration | 1.15–1.59× | 0.83–1.20× |
+| Peak RSS of the MOSS benchmark process | 871 MiB | 1,128 MiB |
+| Inline canvas A/B, median idle PSS / RSS | 490.7 / 649.8 MiB | 456.8 / 614.6 MiB |
+| UI frame time P95, idle / keyboard cycles | 5 / 6 ms | 5 / 6 ms |
+| 4B GGUF PSS before and after foreground idle | 1,336.6 MiB | 549.4 MiB |
+| 4B GGUF PSS before and after background idle | 1,373.5 MiB | 532.6 MiB |
+
+Frame counts and WAV sizes matched across the six synthesis pairs. The native lip-sync envelope matched RMS recomputed from each WAV. One cancellation returned after 337 ms and left no WAV behind. The 4B model unloads after 90 seconds idle in the foreground or 30 seconds idle in the background. The next turn reloaded the model and generated a reply.
+
+The separate app found WeChat without GGUF, reopened a web source after a restart and handled both photo permission denial and access to one selected photo. A call replay injected PCM into SenseVoice and simulated echo-canceller capability. From the end of the input, it took about 0.80 s to receive the transcript, 4.75 s for the MOSS player to acknowledge playback and 11.15 s to resume listening. Two explicit interruptions restored listening in about 0.34–0.35 s.
+
+The updated layout kept the avatar’s eyes and mouth visible with the transcript and Gboard open. Flutter tests cover the fixed projection and clipped touch area at six window sizes. A tap on the avatar’s head triggered a character reaction on the device. Adreno 840 ran Cubism OpenGL ES → AHardwareBuffer → Vulkan, and Android reported 90 Hz in the full-screen test. In two roughly 30-second idle samples with USB power and a 90 Hz display, the inline cap reduced process CPU time per second by about 24%. UI frame time P95 was 5 ms in both samples. Battery temperature was about 41.8°C in both, and sustained cooling remains unmeasured.
+
+The physical microphone run was measured separately from injected replay. The front camera and native recording ran together and were released when observation ended. Android reported AEC and noise suppression enabled. Synthesized speech played through a speaker started a GGUF turn on the NPU, which produced no completed reply within the test window. In a separate GPU build, a typed question in observe-only mode completed generation in 4.46 s after inference began. MOSS reached prefill initialization. A full acoustic round trip, natural interruptions, echo cancellation effectiveness and speaker onset still need acceptance testing.
+
+Lip sync follows the player position through the WAV amplitude envelope and closes the mouth when playback stalls. A pending position read from an interrupted clip can no longer hold up the next clip. FER+ skips expression classification during foreground inference while the camera continues to report face position and brightness. Observation routes direct questions to the model and limits waits for replies and cancellation. Automated checks cover self-talk, explicit requests for quiet and stale replies arriving after cancellation.
+
+On December 3, the separate test app ran the same request for company with Mira and Axel on the OnePlus 15. Two text-only NPU turns reached the first token in 0.48 and 0.50 s and completed in 3.62 and 4.28 s. Mira replied more briefly. Rowan still borrowed a joke from the example. After Axel was renamed to Rowan in the original chat, prior messages remained visible and the new name appeared in text, in a reply to a typed call question and after regeneration. Turning the microphone off and back on kept the camera active. Ending observation released both.
+
+During one physical microphone replay, an NPU turn reached the first token without completing. Another short inference turn completed, with no reply caption on screen or MOSS synthesis in the log. The revised persona prompts, fully acoustic conversation, speaker-to-animation timing and sustained temperature still need hands-on testing.
+
+Scheduled contact was checked with a fixture conversation in a separate build with no launcher entry. The probe passed deferral to 08:00 local time, a request for space, a character rename and recovery of a missing schedule. ColorOS moved one inexact alarm to roughly three days after its requested time. Neither cold-process run produced a notification in the observation window, with exact alarms allowed in both runs and a battery optimization exemption added in the second. Manually triggering the recovery job through ADB posted the Rowan QA notification. Tapping it opened the fixture conversation, which contained one message with the event ID.
+
+The updated test app displayed the installed-app inventory, handled cancellation at the in-app export prompt and opened the system save picker after approval. An earlier version passed picker cancellation and save tests, with the original message text and timestamps in the UTF-8 export. The front camera triggered gaze following and an installed-app lookup completed during observation. Ending the session cleared the temporary result. Hashes of all 22 conversation files matched before and after the session.
 
 On the OnePlus 15 (SM8850), the Android test app downloaded and verified the 35,040,571-byte FER+ model and completed a forward pass on QNN HTP with CPU fallback disabled. Two different grayscale inputs also produced different eight-class outputs in a standalone device probe. During a camera session the test process used 884 MiB RSS. After closing the camera, the native avatar renderer sampled 240 intervals with a median of 11.06 ms and a 95th percentile of 11.33 ms. Flutter reported a 120 Hz display. A person's expression and the character's reaction still need a paired observation.
 
@@ -248,7 +280,7 @@ A stream that ends with a JSON `error` object, or with `finish_reason: "sensitiv
 
 ## Android Hardware TTS
 
-MOSS-TTS-Nano uses four ONNX stages: prefill, recurrent decode, local sampler, and streaming audio codec. Prefill and decode run on QNN HTP. The codec stays on ORT CPU: its QNN graph runs but accumulates hoarseness/noise across frames on the PLK110, so the CPU path is the quality-safe production path. The v81 sampler also intentionally uses ORT CPU. Sessions are loaded and released stage by stage to bound peak memory.
+MOSS-TTS-Nano uses prefill and recurrent decode on QNN HTP, with the local sampler and audio codec on ORT CPU. With sufficient memory, the CPU codec runs in parallel with token generation through a bounded queue. Low-memory devices and memory pressure use sequential sessions. The PCM16 writer computes 20 ms RMS frames for lip sync. Dart can read the WAV when the envelope is absent.
 
 The HTP stages disable CPU EP fallback. The runtime reports the explicit mixed plan `QNN_HTP(prefill,decode)+ORT_CPU(sampler,codec)` only after a real synthesis returns a structurally valid WAV. Generic NNAPI is not used as Qualcomm execution evidence.
 
@@ -351,7 +383,7 @@ listen -> final recognition -> send -> generate -> speak -> resume listening
 
 Android recognition always uses the installed SenseVoice INT8 model through sherpa-onnx. The turn loop lives in `CallSession` (idle / listening / thinking / speaking / halted) instead of a set of page booleans.
 
-**Echo cancellation is measured, not asserted.** Capture runs through `FullDuplexAudioCapture`: `AudioRecord` on the `VOICE_COMMUNICATION` source with the platform `AcousticEchoCanceler` attached to the real audio session id, reading `enabled` back after attachment (`NoiseSuppressor` and `AutomaticGainControl` are verified the same way).
+`FullDuplexAudioCapture` opens `AudioRecord` with `VOICE_COMMUNICATION`, attaches Android's `AcousticEchoCanceler` to the active audio session and reads back its `enabled` state. This reports effect activation. Acoustic performance requires a physical test.
 
 | Platform measurement | Mode | Microphone during playback |
 | --- | --- | --- |
@@ -374,6 +406,10 @@ Interruption paths:
 Two guards exist because this is now real full duplex: energy-based interruption is ignored for 900 ms after a turn is dispatched (otherwise the tail of the utterance that started the turn cancels the reply it triggered), and in the `thinking` state the reference is zero, so sustained speech is treated as a genuine interrupt and cancels generation. A 120 s idle turn timer returns the floor.
 
 The call requires both offline STT and offline TTS on the same device. The Windows/Linux desktop build cannot start a complete offline call until desktop TTS is implemented.
+
+Observation keeps the microphone open across SenseVoice segments and queues up to two pending segments. Repeated capture failures return the session to camera-only mode. An explicit request for quiet produces silence. Without active echo cancellation, proactive replies appear as captions and a direct spoken reply pauses capture immediately before playback. Leaving the chat or backgrounding the app closes both sensors.
+
+SenseVoice warms up after sustained voice activity and can unload after 30 seconds with neither capture nor recognition active. MOSS uses QNN HTP for prefill and decode and ORT CPU for sampler and codec. Parallel codec work requires sufficient memory, battery saver to be off and a thermal status below moderate. The camera lowers its analysis rate when battery saver or thermal status calls for it. Sustained thermals, power draw and peak memory with camera and speech active together still need device measurements.
 
 ## Speech Text Normalization
 
@@ -432,7 +468,7 @@ pwsh tools/run_quality_checks.ps1        # -SkipRust / -SkipFlutter / -SkipAndro
 
 That script runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`, `flutter pub get`, `dart format --output=none --set-exit-if-changed lib test`, `flutter analyze lib test`, `flutter test --no-pub`, the desktop avatar frame gate, the Python host tooling tests, and `:app:testDebugUnitTest`. The same jobs are defined in `.github/workflows/quality.yml` and run on every push, pull request and manual dispatch.
 
-Current results in this workspace: 199 Rust tests passed (2 ignored), 201 Flutter tests passed, 32 Android JVM tests passed, 26 host-side Python tests passed, analyzer and formatter clean.
+Local regressions passed 317 Flutter, 41 Android JVM, 215 Rust, 3 Node and 26 Python tests. Two Rust tests were ignored. Flutter tests cover observation consent, continuation, capture recovery, playback permission, stale replies and stage clipping. The APK passed static 16 KB ELF and ZIP alignment checks. Execution on a 16 KB device still needs verification.
 
 Localization is enforced end to end: the Dart guard test scans all of `lib/` except the language-data modules, and the native diagnostics in `MainActivity`, `OnDeviceLlmRuntime`, `OnDeviceModel`, `ModelStore` and `Chipset` are English, with `live2d_import_failed`, `invalid_*`, `activity_destroyed` and `qwen3_import_*` mapped to ARB strings. The only Chinese left in Kotlin is the `moc3` parameter name `嘴巴开合`, which is model metadata carrying an explanatory comment.
 

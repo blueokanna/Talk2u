@@ -324,6 +324,17 @@ void main() {
     });
 
     test(
+      'only an explicitly absent default network reports a disconnect',
+      () async {
+        for (final network in [true, false, null]) {
+          intercept = (_) async => network;
+          expect(await service.deviceDisconnected, network == false);
+        }
+        expect(calls.map((call) => call.method).toSet(), {'hasActiveNetwork'});
+      },
+    );
+
+    test(
       'stop during loading prevents native generation and allows retry',
       () async {
         final loadStarted = Completer<void>();

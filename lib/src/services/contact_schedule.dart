@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'package:talk2u/src/lexicon/companion_lexicon.dart';
 import 'package:talk2u/src/lexicon/contact_topics.dart';
 import 'package:talk2u/src/l10n/app_strings.dart';
 import 'package:talk2u/src/services/companion_behavior.dart';
@@ -13,15 +14,20 @@ class ContactSchedule {
     String? persona,
   }) async {
     if (!Platform.isAndroid) return;
+    final quiet = requestsQuiet.hasMatch(text.trim());
     try {
       await channel.invokeMethod('context', {
         'id': character,
         'conversation': conversation,
-        'line': companionFeeling(AppStrings.current, text, persona),
+        'quiet': quiet,
+        'line': quiet
+            ? null
+            : companionFeeling(AppStrings.current, text, persona),
       });
     } on PlatformException {
       /* Topic scheduling can still proceed. */
     }
+    if (quiet) return;
     for (final entry in contactTopics.entries) {
       final resolved = entry.value.$2.hasMatch(text);
       if (!resolved && !entry.value.$1.hasMatch(text)) continue;

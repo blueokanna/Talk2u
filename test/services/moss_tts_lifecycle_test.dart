@@ -17,13 +17,21 @@ class _Player extends Fake implements AudioPlayer {
   @override
   Future<void> setPlaybackRate(double value) async => rates.add(value);
   Completer<void>? playGate;
+  Completer<Duration?>? positionGate;
+  Duration? position;
+  int positionReads = 0;
   int stops = 0;
   @override
   Stream<void> get onPlayerComplete => completed.stream;
   @override
   Stream<Duration> get onDurationChanged => const Stream.empty();
   @override
-  Stream<Duration> get onPositionChanged => const Stream.empty();
+  Future<Duration?> getCurrentPosition() async {
+    positionReads++;
+    final gate = positionGate;
+    return gate == null ? position : gate.future;
+  }
+
   @override
   Future<void> play(
     Source source, {
@@ -149,6 +157,32 @@ void main() {
   });
 
   test(
+    'denying playback after synthesis removes the WAV without playing it',
+    () async {
+      final ready = Completer<void>();
+      final permission = Completer<bool>();
+      final speech = service.speakToCompletion(
+        '可以听见吗？',
+        beforePlayback: () {
+          ready.complete();
+          return permission.future;
+        },
+      );
+      await ready.future;
+      expect(calls, contains('synthesize'));
+      expect(directory.listSync(), hasLength(1));
+      expect(player.played, isEmpty);
+
+      permission.complete(false);
+      await speech;
+      await _until(() => directory.listSync().isEmpty);
+      expect(player.played, isEmpty);
+      expect(service.generating, isFalse);
+      expect(service.speaking, isFalse);
+    },
+  );
+
+  test(
     'an imported recording uses its envelope, survives interruption and propagates decoder errors',
     () async {
       const recordings = MethodChannel('talk2u/recordings');
@@ -165,6 +199,7 @@ void main() {
       );
       addTearDown(() => messenger.setMockMethodCallHandler(recordings, null));
       const track = RecordedTrack('test', 'My song', 'My artist');
+      player.position = const Duration(milliseconds: 80);
       for (final broken in [false, true]) {
         final playing = Completer<void>();
         final completion = service.singToCompletion(
@@ -176,6 +211,7 @@ void main() {
           broken ? throwsStateError : completes,
         );
         await playing.future;
+        await _until(() => service.playbackAmplitude > 0);
         expect(service.playbackAmplitude, closeTo(128 / 255, .001));
         if (broken) {
           player.completed.addError(StateError('codec error'));
@@ -190,6 +226,72 @@ void main() {
         calls.where((s) => s == 'synthesize' || s == 'initialize'),
         isEmpty,
       );
+    },
+  );
+
+  test(
+    'lip sync follows advancing player positions and closes on a stall',
+    () async {
+      intercept = (call) async {
+        if (call.method != 'synthesize') return null;
+        final path = (call.arguments as Map)['outputPath'] as String;
+        await _writeWav(path, voiced: true);
+        final envelope = Float32List(25);
+        envelope.fillRange(9, 22, 0.1);
+        return {'path': path, 'provider': 'QNN_HTP', 'rmsEnvelope': envelope};
+      };
+      player.position = Duration.zero;
+      final speech = service.speakToCompletion('试试对口型');
+      await _until(() => player.positionReads >= 2);
+      expect(service.playbackAmplitude, 0);
+      expect(service.playbackProgress, 0);
+
+      player.position = const Duration(milliseconds: 200);
+      await _until(() => service.playbackAmplitude > 0);
+      expect(service.playbackRms, closeTo(0.1, .001));
+      final progress = service.playbackProgress;
+      await _until(() => service.playbackAmplitude == 0);
+      expect(service.playbackRms, 0);
+      expect(service.playbackProgress, greaterThanOrEqualTo(progress));
+
+      player.completed.add(null);
+      await speech;
+      final reads = player.positionReads;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(player.positionReads, reads);
+    },
+  );
+
+  test(
+    'a position read from interrupted audio cannot hold the next mouth clock',
+    () async {
+      intercept = (call) async {
+        if (call.method != 'synthesize') return null;
+        final path = (call.arguments as Map)['outputPath'] as String;
+        await _writeWav(path, voiced: true);
+        return {
+          'path': path,
+          'provider': 'QNN_HTP',
+          'rmsEnvelope': Float32List.fromList(List.filled(25, 0.1)),
+        };
+      };
+      final oldPosition = player.positionGate = Completer<Duration?>();
+      final first = service.speakToCompletion('第一段语音。');
+      await _until(() => player.positionReads == 1);
+      await service.stopSpeaking();
+      await first;
+
+      player.positionGate = null;
+      player.position = const Duration(milliseconds: 200);
+      final second = service.speakToCompletion('第二段语音。');
+      await _until(() => service.playbackAmplitude > 0);
+      final progress = service.playbackProgress;
+      oldPosition.complete(const Duration(milliseconds: 500));
+      await Future<void>.delayed(Duration.zero);
+      expect(service.playbackProgress, closeTo(progress, 0.1));
+      player.completed.add(null);
+      await second;
+      expect(service.playbackAmplitude, 0);
     },
   );
 
@@ -311,7 +413,7 @@ void main() {
     await Future.wait([speech, stopping]);
     expect(service.speaking, isFalse);
     expect(service.playbackAmplitude, 0);
-    expect(player.stops, 2); // Initial replacement stop plus explicit stop.
+    expect(player.stops, 1); // Only the in-flight play needs a platform stop.
   });
 
   test('completion waits for this utterance playback event', () async {

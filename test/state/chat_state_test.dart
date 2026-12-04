@@ -43,7 +43,7 @@ void main() {
     test(
       'default rename preserves historic speech and saved character identities',
       () async {
-        expect(state.runtimeContext, contains(defaultCompanionName));
+        expect(state.currentPersona, defaultCompanionPrompt);
         for (final system in [
           '你是 Talk2U 的毛毛，一个喜欢收集有趣歌词的伙伴。',
           '你是"DeepSeek"，一个AI角色。',
@@ -68,17 +68,49 @@ void main() {
           final context = state.runtimeContext;
           final turns = buildOfflinePrompt(
             state.messages,
+            persona: state.currentPersona,
             runtimeContext: context,
           ).messages;
           final isLegacyDefault = system.startsWith('你是 Talk2U');
           expect(context, isNot(contains(defaultCompanionName)));
           expect(
-            turns[1].content,
+            turns.first.content,
             isLegacyDefault ? defaultCompanionPrompt : system,
           );
           expect(turns.last.content, '我小时候的小名叫毛毛。');
           expect(state.messages.first.content, system);
         }
+      },
+    );
+
+    test(
+      'a live persona replaces the saved card while preserving the dialogue',
+      () {
+        Message system(String text) => Message(
+          id: '',
+          role: MessageRole.system,
+          content: text,
+          model: '',
+          timestamp: 0,
+          messageType: MessageType.say,
+        );
+        final savedCard = system('You are Mira. Call the user Sam.');
+        final prompt = buildOfflinePrompt(
+          [
+            savedCard,
+            system('Setting-specific instruction'),
+            reply('answer', 'Hi, Sam.'),
+          ],
+          persona: 'You are Mira. Call the user Jo.',
+          runtimeContext: companionSpokenStyle,
+        );
+        expect(prompt.messages.map((m) => m.content), [
+          'You are Mira. Call the user Jo.',
+          'Setting-specific instruction',
+          companionSpokenStyle,
+          'Hi, Sam.',
+        ]);
+        expect(savedCard.content, 'You are Mira. Call the user Sam.');
       },
     );
     test(
@@ -441,11 +473,39 @@ void main() {
   });
 
   group('mobile memory behaviour', () {
+    test(
+      'summary snapshots stay immutable across reads and refreshes',
+      () async {
+        const summary = ConversationSummary(
+          id: 'c',
+          title: 'old',
+          lastMessagePreview: '',
+          model: '',
+          updatedAt: 0,
+        );
+        final rows = [summary];
+        state.dispose();
+        state = ChatState(listConversations: () async => rows);
+        await state.refreshConversationList();
+        final snapshot = state.conversations;
+        expect(state.conversations, same(snapshot));
+        expect(snapshot.clear, throwsUnsupportedError);
+        rows.clear();
+        await state.refreshConversationList();
+        expect(state.conversations, isEmpty);
+        expect(snapshot, [summary]);
+      },
+    );
+
     test('streaming deltas keep message views stable', () async {
       state.startStreaming();
       final firstView = state.messages;
       final firstList = state.displayMessages;
       expect(state.displayMessagesBuildCount, 1);
+      var stateNotifications = 0;
+      var tailNotifications = 0;
+      state.addListener(() => stateNotifications++);
+      state.streamUpdates.addListener(() => tailNotifications++);
 
       state.appendStreamingContent('delta');
       await Future<void>.delayed(const Duration(milliseconds: 120));
@@ -454,6 +514,8 @@ void main() {
       expect(identical(firstView, state.messages), isTrue);
       expect(identical(firstList, state.displayMessages), isTrue);
       expect(state.displayMessagesBuildCount, 1);
+      expect(stateNotifications, 0);
+      expect(tailNotifications, 1);
 
       state.endStreaming();
       expect(identical(firstList, state.displayMessages), isFalse);

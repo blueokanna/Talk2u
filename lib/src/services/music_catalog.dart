@@ -6,10 +6,19 @@ import 'package:talk2u/src/lexicon/companion_lexicon.dart';
 import 'package:talk2u/src/lexicon/song_score.dart';
 
 class CatalogTrack implements SongEntry {
-  const CatalogTrack(this.id, this.name, this.artist, {this.requestedArtist});
+  const CatalogTrack(
+    this.id,
+    this.name,
+    this.artist, {
+    this.requestedArtist,
+    this.fullDuration,
+    this.requiresAccount = false,
+  });
   final int id;
   final String name, artist;
   final String? requestedArtist;
+  final Duration? fullDuration;
+  final bool requiresAccount;
   bool sameSongAs(CatalogTrack other) =>
       id == other.id || songNameKey(name) == songNameKey(other.name);
   Uri get store => Uri.https('music.163.com', '/song', {'id': '$id'});
@@ -63,30 +72,55 @@ class MusicCatalog {
       _ => request.title,
     };
     Future<List<CatalogTrack>> lookup(String title, String artist) async {
-      for (final host in _gdHosts) {
+      var receivedResults = false;
+      for (final host in ['music.163.com', ..._gdHosts]) {
         try {
-          final rows = await _fetch(
-            Uri.https(host, '/api.php', {
-              'types': 'search',
-              'source': 'netease',
-              'name': '$title $artist'.trim(),
-              'count': '12',
-              'pages': '1',
-            }),
+          final official = host == 'music.163.com';
+          final term = '$title $artist'.trim();
+          final data = await _fetch(
+            official
+                ? Uri.https(host, '/api/search/get/web', {
+                    's': term,
+                    'type': '1',
+                    'limit': '12',
+                  })
+                : Uri.https(host, '/api.php', {
+                    'types': 'search',
+                    'source': 'netease',
+                    'name': term,
+                    'count': '12',
+                    'pages': '1',
+                  }),
           );
+          final result = official && data is Map ? data['result'] : null;
+          final rows = official
+              ? (result is Map
+                    ? result['songs'] ??
+                          (result['songCount'] == 0 ? const [] : null)
+                    : null)
+              : data;
           if (rows is! List) continue;
+          receivedResults = true;
           final tracks = <int, CatalogTrack>{};
           for (final row in rows.whereType<Map>()) {
             final id = int.tryParse('${row['id']}');
-            final name = row['name'], artists = row['artist'];
+            final name = row['name'],
+                artists = row[official ? 'artists' : 'artist'];
             if (id == null ||
                 id <= 0 ||
                 name is! String ||
                 artists is! List ||
-                row['source'] != 'netease') {
+                (!official && row['source'] != 'netease')) {
               continue;
             }
-            final names = artists.whereType<String>().toList();
+            final names = official
+                ? artists
+                      .whereType<Map>()
+                      .map((entry) => entry['name'])
+                      .whereType<String>()
+                      .toList()
+                : artists.whereType<String>().toList();
+            if (names.isEmpty) continue;
             bool includes(String value) =>
                 names.any((s) => artistKey(s) == artistKey(value));
             if (artist.isNotEmpty && !includes(artist)) continue;
@@ -95,10 +129,15 @@ class MusicCatalog {
                 !(artist.isEmpty && includes(title))) {
               continue;
             }
+            final ms = row['duration'];
             tracks[id] = CatalogTrack(
               id,
               name,
               names.join(' / '),
+              fullDuration: official && ms is int && ms > 0
+                  ? Duration(milliseconds: ms)
+                  : null,
+              requiresAccount: official && (row['fee'] == 1 || row['fee'] == 4),
               requestedArtist: artist.isNotEmpty
                   ? artist
                   : includes(title)
@@ -111,17 +150,26 @@ class MusicCatalog {
           continue;
         }
       }
+      if (!receivedResults) {
+        throw const HttpException('Music catalog unavailable');
+      }
       return [];
     }
 
     final results = await lookup(title, artist);
-    if (results.isEmpty && title.isNotEmpty && artist.isNotEmpty) {
+    // A Chinese possessive may be part of the actual title (e.g. 你的答案).
+    if (results.isEmpty &&
+        title.isNotEmpty &&
+        artist.isNotEmpty &&
+        possiblePossessiveSongTitle.hasMatch(query)) {
       return lookup(query, '');
     }
     return results;
   }
 
   Future<Duration> duration(CatalogTrack track) async {
+    final known = track.fullDuration;
+    if (known != null) return known;
     final detail = await _fetch(
       Uri.https('music.163.com', '/api/song/detail/', {'ids': '[${track.id}]'}),
     );
@@ -139,16 +187,31 @@ class MusicCatalog {
   }
 
   Future<Uri> playbackUrl(CatalogTrack track, {Uri? failedUrl}) async {
-    for (final host in _gdHosts) {
+    final hosts = [if (!track.requiresAccount) ..._gdHosts, 'music.163.com'];
+    for (final host in hosts) {
       try {
-        final row = await _fetch(
-          Uri.https(host, '/api.php', {
-            'types': 'url',
-            'source': 'netease',
-            'id': '${track.id}',
-            'br': '320',
-          }),
+        final official = host == 'music.163.com';
+        final data = await _fetch(
+          official
+              ? Uri.https(host, '/api/song/enhance/player/url', {
+                  'ids': '[${track.id}]',
+                  'br': '320000',
+                })
+              : Uri.https(host, '/api.php', {
+                  'types': 'url',
+                  'source': 'netease',
+                  'id': '${track.id}',
+                  'br': '320',
+                }),
         );
+        final row = official
+            ? (data is Map && data['data'] is List
+                  ? (data['data'] as List)
+                        .whereType<Map>()
+                        .where((r) => r['id'] == track.id && r['code'] == 200)
+                        .firstOrNull
+                  : null)
+            : data;
         if (row is! Map ||
             row['url'] is! String ||
             row['freeTrialInfo'] != null ||

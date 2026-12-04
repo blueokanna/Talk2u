@@ -59,7 +59,7 @@ class _FakePort implements CallSpeechPort, StreamingCallSpeechPort {
   bool generating = false;
 
   @override
-  double amplitude = 0;
+  double playbackRms = 0;
 
   @override
   String get captureSource =>
@@ -96,11 +96,11 @@ class _FakePort implements CallSpeechPort, StreamingCallSpeechPort {
   Future<void> speak(String text) async {
     spoken.add(text);
     speaking = true;
-    amplitude = 1;
+    playbackRms = 1;
     playback = Completer<void>();
     await playback!.future;
     speaking = false;
-    amplitude = 0;
+    playbackRms = 0;
   }
 
   @override
@@ -114,7 +114,7 @@ class _FakePort implements CallSpeechPort, StreamingCallSpeechPort {
     speakingStops++;
     final active = playback;
     speaking = false;
-    amplitude = 0;
+    playbackRms = 0;
     if (active != null && !active.isCompleted) active.complete();
   }
 
@@ -124,12 +124,41 @@ class _FakePort implements CallSpeechPort, StreamingCallSpeechPort {
     return _FakeStreamingSpeech(this);
   }
 
-  @override
-  bool isSelfEcho(String transcript) => false;
-
   Future<void> close() async {
     await transcriptController.close();
     await energyController.close();
+  }
+}
+
+class _ContinuousPort extends _FakePort
+    implements ContinuousCallCapture, PlaybackControlledCallSpeech {
+  final errors = StreamController<Object>.broadcast();
+  final synthesis = Completer<void>();
+  final synthesisStarted = Completer<void>();
+
+  @override
+  bool pendingSpeech = false;
+
+  @override
+  Stream<Object> get captureErrors => errors.stream;
+
+  @override
+  Future<void> startContinuousListening() => startListening();
+
+  @override
+  Future<void> speakWhenReady(
+    String text,
+    Future<bool> Function() beforePlayback,
+  ) async {
+    synthesisStarted.complete();
+    await synthesis.future;
+    if (await beforePlayback()) await speakToCompletion(text);
+  }
+
+  @override
+  Future<void> close() async {
+    await errors.close();
+    await super.close();
   }
 }
 
@@ -387,6 +416,136 @@ void main() {
     expect(port.speakingStops, 1);
   });
 
+  test(
+    'an observation yields to acoustic frames and keeps the transcript received while cancelling',
+    () async {
+      port = _FakePort(echoCancellationVerified: true);
+      final cancelling = Completer<void>(), cancelled = Completer<void>();
+      session = CallSession(
+        port: port,
+        onSend: (text) async => sent.add(text),
+        onStopGeneration: () async {
+          if (!cancelling.isCompleted) cancelling.complete();
+          await cancelled.future;
+        },
+        settleDelay: Duration.zero,
+      );
+      await session.start(voiceInterruptions: true, observation: true);
+      final speaking = session.speakObservation('在等排练开始呀。');
+      await Future<void>.delayed(Duration.zero);
+      expect(port.listening, isTrue);
+      for (var i = 0; i < 12; i++) {
+        port.energyController.add(.5);
+      }
+      await cancelling.future;
+      expect(port.speaking, isFalse);
+      port.transcriptController.add('我先说');
+      await Future<void>.delayed(Duration.zero);
+      cancelled.complete();
+      await speaking;
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, ['我先说']);
+      await session.stop();
+      port.transcriptController.add('迟到的转写');
+      await session.speakObservation('迟到的回应');
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, ['我先说']);
+      expect(port.spoken, ['在等排练开始呀。']);
+      expect(port.listening, isFalse);
+    },
+  );
+
+  test(
+    'observation without AEC keeps capture during local thinking and speaks no proactive audio',
+    () async {
+      build(withAec: false);
+      await session.start(voiceInterruptions: true, observation: true);
+      await session.speakObservation('hello');
+      await session.submitTyped('first');
+      expect(port.listening, isTrue);
+      port.transcriptController.add('second');
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, ['first', 'second']);
+      expect(port.spoken, isEmpty);
+      await session.stop();
+    },
+  );
+
+  CallSession buildContinuous(_ContinuousPort capture) {
+    port = capture;
+    return session = CallSession(
+      port: port,
+      onSend: (text) async => sent.add(text),
+      onStopGeneration: () async => stopCalls++,
+      settleDelay: Duration.zero,
+    );
+  }
+
+  test(
+    'observation waits for a pending continuation and sends one turn',
+    () async {
+      final capture = _ContinuousPort();
+      await buildContinuous(capture).start(observation: true);
+      capture.pendingSpeech = true;
+      capture.transcriptController.add('我想问');
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(sent, isEmpty);
+      expect(capture.listening, isTrue);
+      capture.transcriptController.add('明天几点排练？');
+      capture.pendingSpeech = false;
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(sent, ['我想问 明天几点排练？']);
+      expect(capture.captureStarts, 1);
+      await session.stop();
+    },
+  );
+
+  for (final interrupted in [false, true]) {
+    test(
+      'observation without AEC checks permission at playback (interrupted: $interrupted)',
+      () async {
+        final capture = _ContinuousPort();
+        await buildContinuous(capture).start(observation: true);
+        await session.submitTyped('明天几点排练？');
+        final reply = session.onResponseCompleted('十点。');
+        await capture.synthesisStarted.future;
+        expect(capture.listening, isTrue);
+        expect(session.phase, CallPhase.thinking);
+        if (interrupted) await session.interrupt();
+        capture.synthesis.complete();
+        await Future<void>.delayed(Duration.zero);
+        expect(capture.spoken, interrupted ? isEmpty : ['十点。']);
+        expect(capture.listening, interrupted);
+        capture.playback?.complete();
+        await reply;
+        expect(capture.listening, isTrue);
+        await session.stop();
+      },
+    );
+  }
+
+  test(
+    'observation retries a disconnected microphone and stops after repeated failures',
+    () async {
+      final capture = _ContinuousPort();
+      await buildContinuous(capture).start(observation: true);
+      for (var retry = 0; retry < 2; retry++) {
+        final reopened = capture.captureOpened = Completer<void>();
+        capture.listening = false;
+        capture.errors.add(StateError('capture disconnected'));
+        await reopened.future.timeout(const Duration(seconds: 4));
+        expect(session.active, isTrue);
+      }
+      expect(capture.captureStarts, 3);
+      capture.listening = false;
+      capture.errors.add(StateError('capture disconnected'));
+      await Future<void>.delayed(Duration.zero);
+      expect(session.phase, CallPhase.halted);
+      expect(session.lastError, contains('capture disconnected'));
+      await session.stop();
+    },
+  );
+
   test('full duplex accepts another transcript after playback', () async {
     build(withAec: true);
     await session.start(voiceInterruptions: true);
@@ -581,12 +740,40 @@ void main() {
     },
   );
 
+  test(
+    'a lookup in a mixed transcript takes precedence over a song title',
+    () async {
+      port = _FakePort();
+      session = CallSession(
+        port: port,
+        onSend: (text) async => sent.add(text),
+        onPerformance: (_) async => fail('The lookup was treated as a song'),
+        resolveTool: (_) async => fail('An explicit lookup needs no inference'),
+        onStopGeneration: () async => stopCalls++,
+      );
+      await session.start();
+      const transcript = 'Play Happy Birthday; search online for Cubism';
+      port.transcriptController.add(transcript);
+      await Future<void>.delayed(Duration.zero);
+      expect(sent, [transcript]);
+      expect(session.phase, CallPhase.thinking);
+    },
+  );
+
   test('the interrupting sentence becomes the next turn', () async {
     build(withAec: true);
     await session.start(voiceInterruptions: true);
     final speaking = session.onResponseCompleted('我正在说话。');
     await Future<void>.delayed(Duration.zero);
 
+    port.transcriptController.add('unconfirmed playback hypothesis');
+    await Future<void>.delayed(Duration.zero);
+    expect(sent, isEmpty);
+    expect(port.speaking, isTrue);
+    for (var frame = 0; frame < 20; frame++) {
+      port.energyController.add(.45);
+    }
+    await Future<void>.delayed(Duration.zero);
     port.transcriptController.add('等一下，先别说了');
     await Future<void>.delayed(const Duration(milliseconds: 40));
 

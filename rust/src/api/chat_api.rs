@@ -555,7 +555,7 @@ pub fn companion_prompt(
     }
     prompt.push(message(
         MessageRole::User,
-        format!("[主动联系的时机] {occasion}\n像手机私聊一样直接说。比如朋友说熬夜改完稿，可以说‘终于交啦！昨晚那一遍没白改。’照你自己的性格说这次的事。只发短消息正文，不加星号、括号或动作。"),
+        format!("[主动联系的时机] {occasion}\n照你自己的性格说这次的事。可以只是惦记对方，少用问句。只发短消息正文，不加星号、括号或动作。"),
     ));
     prompt
 }
@@ -604,6 +604,8 @@ pub async fn send_message(
     model: String,
     enable_thinking: bool,
     runtime_context: Option<String>,
+    persona: Option<String>,
+    spoken: bool,
     sink: crate::frb_generated::StreamSink<ChatStreamEvent>,
 ) {
     let settings = get_config_manager().load_settings();
@@ -616,6 +618,8 @@ pub async fn send_message(
         }
     };
     engine.runtime_context = runtime_context;
+    engine.persona = persona;
+    engine.spoken = spoken;
     let chat_model = resolve_chat_model(&model, &provider);
     let thinking_model = provider
         .thinking_model
@@ -670,7 +674,9 @@ pub async fn send_message(
             // Done means the engine already committed the complete reply and
             // is only extracting facts. Do not replace it with a partial buffer.
             if !done_sent.load(std::sync::atomic::Ordering::Acquire) {
-                let interrupted = partial.into_inner().unwrap_or_else(|error| error.into_inner());
+                let interrupted = partial
+                    .into_inner()
+                    .unwrap_or_else(|error| error.into_inner());
                 if let Err(error) = persist_interrupted_reply(
                     get_conversation_store(),
                     snapshot.as_deref(),
@@ -700,6 +706,7 @@ pub async fn regenerate_response(
     conversation_id: String,
     provider_id: String,
     runtime_context: Option<String>,
+    persona: Option<String>,
     model: String,
     enable_thinking: bool,
     sink: crate::frb_generated::StreamSink<ChatStreamEvent>,
@@ -714,6 +721,7 @@ pub async fn regenerate_response(
         }
     };
     engine.runtime_context = runtime_context;
+    engine.persona = persona;
     let chat_model = resolve_chat_model(&model, &provider);
     let thinking_model = provider
         .thinking_model
@@ -765,7 +773,9 @@ pub async fn regenerate_response(
             // Done means the engine already committed the complete reply and
             // is only extracting facts. Do not replace it with a partial buffer.
             if !done_sent.load(std::sync::atomic::Ordering::Acquire) {
-                let interrupted = partial.into_inner().unwrap_or_else(|error| error.into_inner());
+                let interrupted = partial
+                    .into_inner()
+                    .unwrap_or_else(|error| error.into_inner());
                 if let Err(error) = persist_interrupted_reply(
                     get_conversation_store(),
                     snapshot.as_deref(),

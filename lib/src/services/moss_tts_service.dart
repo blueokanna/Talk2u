@@ -13,6 +13,7 @@ import 'package:talk2u/src/lexicon/moss_voice_catalog.dart';
 import 'package:talk2u/src/lexicon/companion_lexicon.dart' show sungVowel;
 import 'package:talk2u/src/lexicon/speech_cue_lexicon.dart';
 import 'package:talk2u/src/services/speech_stream.dart';
+import 'package:talk2u/src/services/turn_taking.dart';
 import 'package:talk2u/src/services/speech_text_normalizer.dart';
 import 'package:talk2u/src/lexicon/song_score.dart';
 import 'package:talk2u/src/services/recording_library.dart';
@@ -38,8 +39,14 @@ class _MossAudio {
   final File file;
   final List<double> amplitudeEnvelope;
   final int textLength;
+  final String? spoken;
 
-  const _MossAudio(this.file, this.amplitudeEnvelope, this.textLength);
+  const _MossAudio(
+    this.file,
+    this.amplitudeEnvelope,
+    this.textLength, [
+    this.spoken,
+  ]);
 }
 
 class _MossCancelled implements Exception {
@@ -85,7 +92,7 @@ class MossTtsService extends ChangeNotifier {
     bool? platformSupported,
     Future<Directory> Function()? temporaryDirectory,
     Future<Directory> Function()? supportDirectory,
-  }) : _player = player ?? AudioPlayer(),
+  }) : _player = player ?? (AudioPlayer()..positionUpdater = null),
        _channel = channel ?? const MethodChannel('talk2u/moss_tts'),
        _platformSupported = platformSupported,
        _temporaryDirectory = temporaryDirectory ?? getTemporaryDirectory,
@@ -96,12 +103,6 @@ class MossTtsService extends ChangeNotifier {
     }, onError: _playbackError);
     _durationSubscription = _player.onDurationChanged.listen((duration) {
       _playbackDuration = duration;
-    }, onError: _playbackError);
-    _positionSubscription = _player.onPositionChanged.listen((position) {
-      _positionAnchor = position;
-      _playbackClock.reset();
-      if (!_playbackClock.isRunning) _playbackClock.start();
-      _updateLipSync();
     }, onError: _playbackError);
     _channel.setMethodCallHandler(_handleNativeCall);
   }
@@ -162,14 +163,18 @@ class MossTtsService extends ChangeNotifier {
   final AudioPlayer _player;
   StreamSubscription<void>? _completeSubscription;
   StreamSubscription<Duration>? _durationSubscription;
-  StreamSubscription<Duration>? _positionSubscription;
   Completer<void>? _playbackCompleter;
+  final playbackText = SelfEchoTranscriptFilter(maxSegments: 32);
   Completer<void>? _startupCompleter;
   Completer<void>? _speechDoneCompleter;
   Timer? _lipSyncTimer;
   final Stopwatch _playbackClock = Stopwatch();
   Duration _playbackDuration = Duration.zero;
   Duration _positionAnchor = Duration.zero;
+  Duration _positionAnchorTime = Duration.zero;
+  Duration _nextPositionRead = Duration.zero;
+  bool _positionAdvancing = false;
+  Completer<void>? _positionReadPlayback;
   double _playbackRate = 1.0;
   static const speechPlaybackRate = 1.18;
   List<double> _amplitudeEnvelope = const [];
@@ -207,6 +212,9 @@ class MossTtsService extends ChangeNotifier {
   int downloadedBytes = 0;
   int totalDownloadBytes = 0;
   double playbackAmplitude = 0;
+  double _speechRms = 0;
+  bool _speechEnvelope = false;
+  double get playbackRms => speaking && _speechEnvelope ? _speechRms : 0;
   double playbackProgress = 0;
   MossOperation operation = MossOperation.idle;
   String? lastError;
@@ -475,8 +483,10 @@ class MossTtsService extends ChangeNotifier {
   Future<void> speak(String text) => _speak(text, toCompletion: false);
 
   /// Captures this utterance's completion before startup can be superseded.
-  Future<void> speakToCompletion(String text) =>
-      _speak(text, toCompletion: true);
+  Future<void> speakToCompletion(
+    String text, {
+    Future<bool> Function()? beforePlayback,
+  }) => _speak(text, toCompletion: true, beforePlayback: beforePlayback);
 
   Future<void> singToCompletion(
     SongEntry score, {
@@ -594,7 +604,11 @@ class MossTtsService extends ChangeNotifier {
     if (song != null) await _deleteAudio(song.audio.file);
   }
 
-  Future<void> _speak(String text, {required bool toCompletion}) async {
+  Future<void> _speak(
+    String text, {
+    required bool toCompletion,
+    Future<bool> Function()? beforePlayback,
+  }) async {
     final normalized = SpeechTextNormalizer.clean(text);
     // Empty / stage-direction-only input must not load a large model.
     if (normalized.isEmpty || _disposed) return;
@@ -618,7 +632,9 @@ class MossTtsService extends ChangeNotifier {
     lastError = null;
     lastErrorCode = null;
     notifyListeners();
-    unawaited(_runSpeech(normalized, operation, startup, completion));
+    unawaited(
+      _runSpeech(normalized, operation, startup, completion, beforePlayback),
+    );
     await startup.future;
     if (toCompletion) await completion.future;
   }
@@ -863,6 +879,7 @@ class MossTtsService extends ChangeNotifier {
     int operation,
     Completer<void> startup,
     Completer<void> completion,
+    Future<bool> Function()? beforePlayback,
   ) async {
     try {
       final chunks = splitMossText(text, maxCharacters: 48);
@@ -885,6 +902,11 @@ class MossTtsService extends ChangeNotifier {
           );
         }
         final audio = outcome.audio!;
+        if (index == 0 && beforePlayback != null) {
+          if (!await beforePlayback() || operation != _operation) {
+            throw const _MossCancelled();
+          }
+        }
         final nextIndex = index + 1;
         _MossPendingAudio? next;
         if (nextIndex < chunks.length) {
@@ -1005,6 +1027,7 @@ class MossTtsService extends ChangeNotifier {
             'voice': _voiceId,
             'maxFrames': maxFrames,
             'seed': DateTime.now().microsecondsSinceEpoch + index,
+            'collectEnvelope': envelope,
           });
       if (operation != _operation) throw const _MossCancelled();
       final provider = response?['provider'] as String?;
@@ -1026,11 +1049,16 @@ class MossTtsService extends ChangeNotifier {
       if (!await isPlayableMossWav(output)) {
         throw StateError(AppStrings.current.mossAudioInvalid);
       }
-      final amplitude = envelope
-          ? await Isolate.run(() => buildWavAmplitudeEnvelope(output.path))
-          : Float32List(0);
+      final nativeEnvelope = response?['rmsEnvelope'];
+      final amplitude = !envelope
+          ? const <double>[]
+          : nativeEnvelope is Float32List && nativeEnvelope.isNotEmpty
+          ? nativeEnvelope
+          : await Isolate.run(
+              () => buildWavAmplitudeEnvelope(output.path, rawRms: true),
+            );
       if (operation != _operation) throw const _MossCancelled();
-      return _MossAudio(output, amplitude, text.length);
+      return _MossAudio(output, amplitude, text.length, text);
     } catch (_) {
       await _deleteAudio(output);
       rethrow;
@@ -1046,6 +1074,8 @@ class MossTtsService extends ChangeNotifier {
   }) async {
     if (operation != _operation) throw const _MossCancelled();
     _currentOutput = audio.file;
+    _speechEnvelope = audio.spoken != null;
+    _speechRms = 0;
     _amplitudeEnvelope = audio.amplitudeEnvelope;
     _playbackDuration = Duration(
       milliseconds: math.max(
@@ -1053,7 +1083,6 @@ class MossTtsService extends ChangeNotifier {
         _amplitudeEnvelope.length * amplitudeFrameMilliseconds,
       ),
     );
-    _positionAnchor = Duration.zero;
     final playback = Completer<void>();
     // The native codec may fail before play() returns its startup acknowledgement.
     playback.future.ignore();
@@ -1068,14 +1097,22 @@ class MossTtsService extends ChangeNotifier {
       await _player.play(DeviceFileSource(audio.file.path));
     });
     if (operation != _operation) throw const _MossCancelled();
+    final played = audio.spoken;
+    final finishReference = played == null
+        ? null
+        : playbackText.beginPlayback(played);
     speaking = true;
     onStarted?.call();
     playbackAmplitude = 0;
     playbackProgress = _segmentProgressStart;
-    _startLipSyncClock();
+    _startLipSyncClock(playback, operation);
     notifyListeners();
     if (!startup.isCompleted) startup.complete();
-    await playback.future;
+    try {
+      await playback.future;
+    } finally {
+      finishReference?.call();
+    }
     if (operation != _operation) throw const _MossCancelled();
     if (identical(_playbackCompleter, playback)) _playbackCompleter = null;
     _stopLipSyncClock();
@@ -1084,32 +1121,93 @@ class MossTtsService extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _startLipSyncClock() {
-    _lipSyncTimer?.cancel();
-    _playbackClock
-      ..reset()
-      ..start();
+  void _startLipSyncClock(Completer<void> playback, int operation) {
+    _stopLipSyncClock();
+    if (_amplitudeEnvelope.isEmpty) return;
+    _playbackClock.start();
+    void tick() {
+      if (operation != _operation || playback.isCompleted) return;
+      final now = _playbackClock.elapsed;
+      if (_positionReadPlayback == null && now >= _nextPositionRead) {
+        final starting =
+            _positionAnchor == Duration.zero &&
+            now < const Duration(milliseconds: 120);
+        _nextPositionRead = now + Duration(milliseconds: starting ? 20 : 80);
+        unawaited(_readPlaybackPosition(playback, operation));
+      }
+      _updateLipSync(now);
+    }
+
     _lipSyncTimer = Timer.periodic(
-      const Duration(milliseconds: 33),
-      (_) => _updateLipSync(),
+      const Duration(milliseconds: amplitudeFrameMilliseconds),
+      (_) => tick(),
     );
-    _updateLipSync();
+    tick();
   }
 
-  void _updateLipSync() {
-    if (!speaking || _amplitudeEnvelope.isEmpty) return;
-    final elapsed = _positionAnchor + _playbackClock.elapsed * _playbackRate;
-    final durationMs = math.max(1, _playbackDuration.inMilliseconds);
-    final positionMs = elapsed.inMilliseconds.clamp(0, durationMs);
-    final localProgress = positionMs / durationMs;
-    final frame = math.min(
-      _amplitudeEnvelope.length - 1,
-      positionMs ~/ amplitudeFrameMilliseconds,
-    );
-    playbackAmplitude = _amplitudeEnvelope[frame];
-    playbackProgress =
+  Future<void> _readPlaybackPosition(
+    Completer<void> playback,
+    int operation,
+  ) async {
+    _positionReadPlayback = playback;
+    final requestedAt = _playbackClock.elapsed;
+    try {
+      final position = await _player.getCurrentPosition();
+      if (operation != _operation ||
+          !identical(_playbackCompleter, playback) ||
+          playback.isCompleted ||
+          position == null ||
+          position < _positionAnchor) {
+        return;
+      }
+      final now = _playbackClock.elapsed;
+      _positionAdvancing = position > _positionAnchor;
+      _positionAnchor = position;
+      _positionAnchorTime = requestedAt + (now - requestedAt) ~/ 2;
+      _updateLipSync(now);
+    } on Exception {
+      // Position is advisory. A transient read failure cannot stop audio.
+    } finally {
+      if (identical(_positionReadPlayback, playback)) {
+        _positionReadPlayback = null;
+      }
+    }
+  }
+
+  void _updateLipSync(Duration now) {
+    const maximumExtrapolation = Duration(milliseconds: 140);
+    final age = now - _positionAnchorTime;
+    final advancing = _positionAdvancing && age <= maximumExtrapolation;
+    final elapsed =
+        _positionAnchor + (advancing ? age * _playbackRate : Duration.zero);
+    final duration = math.max(1, _playbackDuration.inMicroseconds);
+    final progress =
         _segmentProgressStart +
-        (_segmentProgressEnd - _segmentProgressStart) * localProgress;
+        (_segmentProgressEnd - _segmentProgressStart) *
+            (elapsed.inMicroseconds / duration).clamp(0.0, 1.0);
+    final frame = elapsed.inMicroseconds / (amplitudeFrameMilliseconds * 1000);
+    final last = _amplitudeEnvelope.length - 1;
+    final playing = advancing && elapsed.inMicroseconds < duration;
+    final rms = playing && _speechEnvelope
+        ? _amplitudeEnvelope[math.min(last, frame.floor())]
+        : 0.0;
+    // RMS values represent a window centered half a frame after its start.
+    // Interpolation avoids a visible step at each envelope boundary.
+    final center = (frame - 0.5).clamp(0.0, last.toDouble());
+    final left = center.floor();
+    final a = _amplitudeEnvelope[left];
+    final b = _amplitudeEnvelope[math.min(last, left + 1)];
+    final sample = playing ? a + (b - a) * (center - left) : 0.0;
+    final amplitude = _speechEnvelope ? _mouthAmplitude(sample) : sample;
+    final nextProgress = math.max(playbackProgress, progress);
+    if (rms == _speechRms &&
+        amplitude == playbackAmplitude &&
+        nextProgress == playbackProgress) {
+      return;
+    }
+    _speechRms = rms;
+    playbackAmplitude = amplitude;
+    playbackProgress = nextProgress;
     notifyListeners();
   }
 
@@ -1120,6 +1218,11 @@ class MossTtsService extends ChangeNotifier {
       ..stop()
       ..reset();
     _positionAnchor = Duration.zero;
+    _positionAnchorTime = Duration.zero;
+    _nextPositionRead = Duration.zero;
+    _positionReadPlayback = null;
+    _positionAdvancing = false;
+    _speechRms = 0;
   }
 
   Future<void> _queuePlayer(Future<void> Function() action) {
@@ -1178,7 +1281,9 @@ class MossTtsService extends ChangeNotifier {
         lastError = null;
       }
     }
-    await _queuePlayer(_player.stop);
+    // A text turn also cancels speech. Only wait for the player when a file
+    // is starting or playing; the operation token already cancels synthesis.
+    if (playback != null) await _queuePlayer(_player.stop);
     generating = false;
     speaking = false;
     playbackAmplitude = 0;
@@ -1281,7 +1386,6 @@ class MossTtsService extends ChangeNotifier {
     if (blocks != null && !blocks.isClosed) unawaited(blocks.close());
     _completeSubscription?.cancel();
     _durationSubscription?.cancel();
-    _positionSubscription?.cancel();
     _player.dispose();
     unawaited(_forgetSong());
     super.dispose();
@@ -1350,10 +1454,13 @@ String normalizeMossSentencePieceText(String text) {
   return output.toString();
 }
 
+double _mouthAmplitude(double rms) => ((rms - 0.01) * 5.5).clamp(0.0, 1.0);
+
 @visibleForTesting
 List<double> buildWavAmplitudeEnvelope(
   String path, {
   int frameMilliseconds = MossTtsService.amplitudeFrameMilliseconds,
+  bool rawRms = false,
 }) {
   final input = File(path).openSync();
   try {
@@ -1433,7 +1540,7 @@ List<double> buildWavAmplitudeEnvelope(
       }
       final sampleCount = pcm.length ~/ 2;
       final rms = sampleCount == 0 ? 0.0 : math.sqrt(sumSquares / sampleCount);
-      output.add(((rms - 0.01).clamp(0.0, 1.0) * 5.5).clamp(0.0, 1.0));
+      output.add(rawRms ? rms : _mouthAmplitude(rms));
       remainingFrames -= frameCount;
     }
     return List.unmodifiable(output);

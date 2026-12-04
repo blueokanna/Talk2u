@@ -58,7 +58,15 @@ import kotlinx.coroutines.runBlocking
 internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
     private val appContext = context.applicationContext
     private val store = OnDeviceArtifactStore(appContext)
-    private val modelManager = ModelManagerWrapper
+    // libgeniex.so uses Android packed RELR relocations, supported from API 28.
+    private val canLoadGenieX = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+    private fun requireCompatibleLinker() = check(canLoadGenieX) {
+        "The bundled GenieX runtime requires Android 9 or newer"
+    }
+    private val modelManager by lazy {
+        requireCompatibleLinker()
+        ModelManagerWrapper
+    }
     private val sdk: GenieXSdk by lazy {
         runCatching { GenieXSdk.getInstance() }.getOrElse { error ->
             val message =
@@ -110,12 +118,12 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
     // ---------------------------------------------------------------- install
 
     fun capabilities(): Map<String, Any?> {
-        ensureSdk()
+        if (canLoadGenieX) ensureSdk()
         val installed = store.installed()
         return diagnostics(installed) + store.status(installed) + mapOf(
-            "supported" to true,
+            "supported" to canLoadGenieX,
             "presets" to ModelPreset.entries.map(::presetMap),
-            "accelerators" to acceleratorReport(installed?.kind),
+            "accelerators" to if (canLoadGenieX) acceleratorReport(installed?.kind) else emptyList(),
         )
     }
 
@@ -252,10 +260,6 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
         destroyLocked()
         buildSessionLocked(parseRequest(requested))
         diagnostics()
-    }
-
-    fun ensureLoaded(requested: String?): Map<String, Any?> = synchronized(stateLock) {
-        if (llm != null) diagnostics() else load(requested)
     }
 
     private fun buildSessionLocked(requested: Accelerator?): Session {
@@ -506,6 +510,8 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
 
     // --------------------------------------------------------------- generate
 
+    fun prepareGeneration() = generationCancelled.set(false)
+
     /**
      * Runs one turn and returns the full reply.
      *
@@ -521,12 +527,13 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
         requested: String?,
         onText: (String) -> Unit,
     ): String = synchronized(stateLock) {
+        checkGenerationActive()
         ensureSdk()
         if (llm == null) {
             buildSessionLocked(parseRequest(requested))
         }
+        checkGenerationActive()
         val active = checkNotNull(llm) { "The on-device model is not loaded" }
-        generationCancelled.set(false)
         require(messages.any { it.second.isNotBlank() }) { "The Qwen3 chat messages are empty" }
         val chat = toChatMessages(messages)
         check(chat.isNotEmpty()) { "Every Qwen3 chat message was blank" }
@@ -598,6 +605,7 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
     ): String {
         val prompt = ChatMlPrompt.build(chat.map { it.role to it.content })
         check(prompt.isNotBlank()) { "The Rust prompt builder produced no text" }
+        val startedAt = System.nanoTime()
         Log.i(
             LOG_TAG,
             "turn.start messages=${chat.size} promptBytes=${prompt.length} " +
@@ -611,12 +619,16 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
             checkGenerationActive()
             check(active.reset() == GENIEX_SUCCESS) { "Unable to reset the on-device session" }
             checkGenerationActive()
+            Log.i(LOG_TAG, "turn.reset elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
             active.generateStreamFlow(prompt, generationConfig(maxTokens)).collect { result ->
                 checkGenerationActive()
                 when (result) {
                     is LlmStreamResult.Token -> {
                         streamed.append(result.text)
                         val now = System.nanoTime()
+                        if (lastEmit == 0L) {
+                            Log.i(LOG_TAG, "turn.firstToken elapsedMs=${(now - startedAt) / 1_000_000}")
+                        }
                         if (now - lastEmit >= EMIT_INTERVAL_NANOS) {
                             lastEmit = now
                             onText(streamed.toString())
@@ -630,7 +642,7 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
         if (streamed.isNotEmpty()) onText(streamed.toString())
         Log.i(
             LOG_TAG,
-            "turn.done replyChars=${streamed.length} " +
+            "turn.done elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000} replyChars=${streamed.length} " +
                 "promptTokens=${completedProfile?.promptTokens} " +
                 "generatedTokens=${completedProfile?.generatedTokens} " +
                 "prefill=${completedProfile?.prefillSpeed} decode=${completedProfile?.decodingSpeed} " +
@@ -654,11 +666,14 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
         OnDeviceModel.SLIDING_WINDOW_KEEP,
     )
 
+    fun requestStop() {
+        generationCancelled.set(true)
+    }
+
     /** Interrupts the running turn without holding [stateLock]. */
     fun stop() {
-        generationCancelled.set(true)
         synchronized(stopLock) {
-            val active = llm ?: return
+            val active = llm?.takeIf { generationCancelled.get() } ?: return
             runCatching { runBlocking { active.stopStream().getOrThrow() } }
         }
     }
@@ -864,6 +879,15 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
 
     // ----------------------------------------------------------------- cleanup
 
+    val hasLoadedSession: Boolean get() = llm != null
+
+    fun releaseIdleSession() = synchronized(stateLock) {
+        if (llm != null) {
+            Log.i(LOG_TAG, "idle.release")
+            destroyLocked()
+        }
+    }
+
     /**
      * Releases the native session when the system is under critical pressure.
      *
@@ -938,6 +962,7 @@ internal class OnDeviceLlmRuntime(context: Context) : AutoCloseable {
 
     private fun ensureSdk() = synchronized(stateLock) {
         if (sdkReady) return@synchronized
+        requireCompatibleLinker()
         prepareNativeRuntimeEnvironment()
         var initError: String? = null
         try {

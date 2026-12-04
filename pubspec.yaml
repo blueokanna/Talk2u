@@ -1,7 +1,7 @@
 name: talk2u
 description: "On-device character chat with Live2D, MOSS speech synthesis and Qwen3 on the Qualcomm NPU."
 publish_to: 'none'
-version: 1.0.4+3
+version: 1.0.7+6
 
 environment:
   sdk: ^3.11.0
@@ -36,6 +36,7 @@ dependencies:
   freezed_annotation: ^3.1.0
 
   crypto: ^3.0.8
+  xml: ^7.1.0
   archive: ^4.7.1
   audioplayers: ^6.8.1
   # 7.2.0 is the current release. Its record_android 2.3.0 buildscript asks for
@@ -46,6 +47,7 @@ dependencies:
   webview_cef:
     path: third_party/webview_cef_linux
   webview_windows: ^0.4.0
+  url_launcher: ^6.3.3
 
 dev_dependencies:
   flutter_test:

@@ -99,7 +99,9 @@ impl KnowledgeStore {
         })();
         if let Err(error) = result {
             let _ = fs::remove_file(staging);
-            return Err(ChatError::StorageError { message: format!("Failed to save facts: {error}") });
+            return Err(ChatError::StorageError {
+                message: format!("Failed to save facts: {error}"),
+            });
         }
         // Older builds wrote a derived index. Search ranks the facts directly.
         let _ = fs::remove_file(self.index_path(conversation_id)?);
@@ -273,11 +275,7 @@ impl KnowledgeStore {
         a.iter().any(|ea| b.iter().any(|eb| ea == eb))
     }
 
-    pub(crate) fn search_facts(
-        facts: &[Fact],
-        query: &str,
-        top_k: usize,
-    ) -> Vec<FactSearchResult> {
+    pub(crate) fn search_facts(facts: &[Fact], query: &str, top_k: usize) -> Vec<FactSearchResult> {
         if facts.is_empty() {
             return Vec::new();
         }
@@ -644,7 +642,9 @@ impl KnowledgeStore {
     }
 
     pub fn record_hits(&self, conversation_id: &str, fact_ids: &[String]) -> Result<(), ChatError> {
-        if fact_ids.is_empty() { return Ok(()); }
+        if fact_ids.is_empty() {
+            return Ok(());
+        }
         let _guard = FACT_WRITES.lock().unwrap_or_else(|e| e.into_inner());
         let mut facts = self.load_facts(conversation_id)?;
         let mut changed = false;
@@ -655,7 +655,9 @@ impl KnowledgeStore {
                 fact.last_confirmed_at = crate::api::clock::now_millis();
             }
         }
-        if changed { self.save_facts(conversation_id, &facts)?; }
+        if changed {
+            self.save_facts(conversation_id, &facts)?;
+        }
         Ok(())
     }
 }

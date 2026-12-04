@@ -17,10 +17,10 @@ internal class Live2dTextures(context: Context, private val maxTextureEdge: Int 
     }
 
     @Keep
-    fun upload(path: String, bundled: Boolean, gpuLimit: Int, shortEdge: Int): Long {
-        // The bundled Mao atlas also fits a 1440p phone at half resolution.
-        // Imported models can pack facial details differently in their atlases.
-        val compact = lowMemory || shortEdge <= 1080 || (bundled && shortEdge <= 1440)
+    fun upload(path: String, bundled: Boolean, gpuLimit: Int, displayEdge: Int): Long {
+        // An atlas packs many parts. Use the longest displayed edge when
+        // deciding whether facial detail can survive a half-resolution upload.
+        val compact = lowMemory || displayEdge <= 720
         val limit = minOf(gpuLimit, maxTextureEdge, if (compact) 2048 else 4096)
         val bitmap = decode(path, bundled, limit)
         try {

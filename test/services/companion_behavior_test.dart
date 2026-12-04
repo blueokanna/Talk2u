@@ -134,6 +134,35 @@ void main() {
   );
 
   test(
+    'missing scores, sample gaps and multiple faces break an expression candidate',
+    () {
+      final attention = CompanionAttention();
+      CompanionSignal? frame(int time, {double? score, int faces = 1}) =>
+          attention.observe(
+            CameraObservationState(
+              status: 'observing',
+              timestampMillis: time,
+              faceCount: faces,
+              primaryFace: CameraFacePosition(
+                centerX: .5,
+                centerY: .5,
+                sadness: score,
+              ),
+            ),
+          );
+      expect(frame(10), isNull);
+      expect(frame(600), CompanionSignal.arrival);
+      expect(frame(1100, score: .95), isNull);
+      expect(frame(2000), isNull);
+      expect(frame(3000, score: .95), isNull);
+      expect(frame(6000, score: .95), isNull);
+      expect(frame(7000, score: .95, faces: 2), isNull);
+      expect(frame(8100, score: .95), isNull);
+      expect(frame(8800, score: .95), CompanionSignal.arrival);
+    },
+  );
+
+  test(
     'sensitive touch uses the character setting and debounces repeat taps',
     () {
       final reactions = TouchResponses();

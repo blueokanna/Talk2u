@@ -914,6 +914,7 @@ fn wire__crate__api__chat_api__regenerate_response_impl(
             let api_conversation_id = <String>::sse_decode(&mut deserializer);
             let api_provider_id = <String>::sse_decode(&mut deserializer);
             let api_runtime_context = <Option<String>>::sse_decode(&mut deserializer);
+            let api_persona = <Option<String>>::sse_decode(&mut deserializer);
             let api_model = <String>::sse_decode(&mut deserializer);
             let api_enable_thinking = <bool>::sse_decode(&mut deserializer);
             let api_sink = <StreamSink<
@@ -929,6 +930,7 @@ fn wire__crate__api__chat_api__regenerate_response_impl(
                                 api_conversation_id,
                                 api_provider_id,
                                 api_runtime_context,
+                                api_persona,
                                 api_model,
                                 api_enable_thinking,
                                 api_sink,
@@ -1154,6 +1156,8 @@ fn wire__crate__api__chat_api__send_message_impl(
             let api_model = <String>::sse_decode(&mut deserializer);
             let api_enable_thinking = <bool>::sse_decode(&mut deserializer);
             let api_runtime_context = <Option<String>>::sse_decode(&mut deserializer);
+            let api_persona = <Option<String>>::sse_decode(&mut deserializer);
+            let api_spoken = <bool>::sse_decode(&mut deserializer);
             let api_sink = <StreamSink<
                 crate::api::data_models::ChatStreamEvent,
                 flutter_rust_bridge::for_generated::SseCodec,
@@ -1170,6 +1174,8 @@ fn wire__crate__api__chat_api__send_message_impl(
                                 api_model,
                                 api_enable_thinking,
                                 api_runtime_context,
+                                api_persona,
+                                api_spoken,
                                 api_sink,
                             )
                             .await;

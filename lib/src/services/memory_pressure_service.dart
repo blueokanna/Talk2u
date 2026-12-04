@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:talk2u/src/services/moss_tts_service.dart';
+import 'package:talk2u/src/services/sherpa_speech_service.dart';
 
 /// Applies Android memory-pressure trims on the Dart side.
 ///
@@ -28,7 +29,12 @@ abstract final class MemoryPressureService {
     _installed = true;
     WidgetsBinding.instance.addObserver(_DesktopTrimObserver());
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'trim') await trim();
+      if (call.method == 'trim') {
+        await Future.wait([
+          trim(),
+          SherpaSpeechService.instance.trimIdleRuntime(),
+        ]);
+      }
     });
   }
 

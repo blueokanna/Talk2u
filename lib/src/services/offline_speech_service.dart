@@ -8,7 +8,6 @@ import 'package:talk2u/src/services/call_session.dart';
 import 'package:talk2u/src/services/moss_tts_service.dart';
 import 'package:talk2u/src/services/sherpa_speech_service.dart';
 import 'package:talk2u/src/services/speech_text_normalizer.dart';
-import 'package:talk2u/src/services/turn_taking.dart';
 
 export 'package:talk2u/src/services/speech_text_normalizer.dart'
     show SpeechPlan, SpeechStageDirection;
@@ -127,7 +126,12 @@ class SpeechCapabilities {
 
 class OfflineSpeechService extends ChangeNotifier
     with WidgetsBindingObserver
-    implements CallSpeechPort, StreamingCallSpeechPort {
+    implements
+        CallSpeechPort,
+        StreamingCallSpeechPort,
+        DiscardableCallCapture,
+        ContinuousCallCapture,
+        PlaybackControlledCallSpeech {
   OfflineSpeechService._() {
     WidgetsBinding.instance.addObserver(this);
     MossTtsService.instance.addListener(_handleMossState);
@@ -144,8 +148,9 @@ class OfflineSpeechService extends ChangeNotifier
   Future<void>? _startListeningOperation;
   Future<void>? _stopListeningOperation;
   final _recognitionController = StreamController<String>.broadcast();
-  @override
   double amplitude = 0;
+  @override
+  double get playbackRms => MossTtsService.instance.playbackRms;
   @override
   bool generating = false;
   @override
@@ -164,7 +169,6 @@ class OfflineSpeechService extends ChangeNotifier
   int _spokenTextLength = 0;
   DateTime? _lastAnimationCueChangedAt;
   int _latestSpeechPosition = 0;
-  final _selfEcho = SelfEchoTranscriptFilter();
   _OfflineStreamingReply? _activeStreamingReply;
 
   Stream<String> get recognitionResults => _recognitionController.stream;
@@ -175,6 +179,13 @@ class OfflineSpeechService extends ChangeNotifier
   @override
   Stream<double> get frameEnergies =>
       SherpaSpeechService.instance.frameEnergies;
+
+  @override
+  Stream<Object> get captureErrors =>
+      SherpaSpeechService.instance.captureErrors;
+
+  @override
+  bool get pendingSpeech => SherpaSpeechService.instance.pendingSpeech;
 
   @override
   bool get echoCancellationVerified =>
@@ -217,6 +228,7 @@ class OfflineSpeechService extends ChangeNotifier
     String text, {
     required bool toCompletion,
     String? cue,
+    Future<bool> Function()? beforePlayback,
   }) async {
     _stopAnimationTimeline();
     final plan = prepareSpeech(text);
@@ -230,9 +242,8 @@ class OfflineSpeechService extends ChangeNotifier
     }
     _spokenTextLength = plan.spokenText.length;
     speechEmotion = plan.emotion;
-    _selfEcho.rememberSpoken(plan.spokenText);
     animationCues = cue == null
-        ? inferAnimationCues(text)
+        ? _animationCuesForPlan(plan)
         : [
             SpeechAnimationCue(
               cue: cue,
@@ -251,7 +262,10 @@ class OfflineSpeechService extends ChangeNotifier
       // MOSS owns initialization and validates its hardware deployment. A
       // released runtime may be loaded again, and cancellation covers loading.
       if (toCompletion) {
-        await moss.speakToCompletion(plan.spokenText);
+        await moss.speakToCompletion(
+          plan.spokenText,
+          beforePlayback: beforePlayback,
+        );
       } else {
         await moss.speak(plan.spokenText);
       }
@@ -265,6 +279,12 @@ class OfflineSpeechService extends ChangeNotifier
   @override
   Future<void> speakToCompletion(String text) =>
       _speak(text, toCompletion: true);
+
+  @override
+  Future<void> speakWhenReady(
+    String text,
+    Future<bool> Function() beforePlayback,
+  ) => _speak(text, toCompletion: true, beforePlayback: beforePlayback);
 
   Future<void> singToCompletion(SongEntry score, {VoidCallback? onStarted}) {
     _stopAnimationTimeline();
@@ -328,7 +348,6 @@ class OfflineSpeechService extends ChangeNotifier
             );
           }
           _spokenTextLength += spoken.length;
-          _selfEcho.rememberSpoken(spoken);
         },
       );
     } catch (error) {
@@ -360,7 +379,12 @@ class OfflineSpeechService extends ChangeNotifier
   }
 
   @override
-  Future<void> startListening() {
+  Future<void> startListening() => _startListening(continuous: false);
+
+  @override
+  Future<void> startContinuousListening() => _startListening(continuous: true);
+
+  Future<void> _startListening({required bool continuous}) {
     final activeStart = _startListeningOperation;
     if (activeStart != null) return activeStart;
     if (listening || _stopListeningOperation != null) return Future.value();
@@ -370,7 +394,7 @@ class OfflineSpeechService extends ChangeNotifier
     listening = true;
     lastError = null;
     notifyListeners();
-    final operation = _startListeningOnce();
+    final operation = _startListeningOnce(continuous);
     _startListeningOperation = operation;
     return operation.whenComplete(() {
       if (identical(_startListeningOperation, operation)) {
@@ -379,10 +403,10 @@ class OfflineSpeechService extends ChangeNotifier
     });
   }
 
-  Future<void> _startListeningOnce() async {
+  Future<void> _startListeningOnce(bool continuous) async {
     try {
       if (!listening) return;
-      await SherpaSpeechService.instance.startListening();
+      await SherpaSpeechService.instance.startListening(continuous: continuous);
       // Sherpa may still be recognizing and decline to reopen. Do not leave
       // the facade reporting an open microphone that does not exist.
       listening = SherpaSpeechService.instance.listening;
@@ -410,6 +434,15 @@ class OfflineSpeechService extends ChangeNotifier
         _stopListeningOperation = null;
       }
     });
+  }
+
+  @override
+  Future<void> discardCapture() async {
+    listening = false;
+    clearRecognizedText();
+    await SherpaSpeechService.instance.discardCapture();
+    await _startListeningOperation;
+    clearRecognizedText();
   }
 
   Future<void> _stopListeningOnce(Future<void>? pendingStart) async {
@@ -454,11 +487,6 @@ class OfflineSpeechService extends ChangeNotifier
     notifyListeners();
   }
 
-  /// True when the recognizer most likely transcribed the agent's own playback
-  /// rather than the user.
-  @override
-  bool isSelfEcho(String transcript) => _selfEcho.isSelfEcho(transcript);
-
   @visibleForTesting
   static SpeechPlan prepareSpeech(String text) {
     final trimmed = text.trim();
@@ -475,8 +503,10 @@ class OfflineSpeechService extends ChangeNotifier
   }
 
   @visibleForTesting
-  static List<SpeechAnimationCue> inferAnimationCues(String text) {
-    final plan = prepareSpeech(text);
+  static List<SpeechAnimationCue> inferAnimationCues(String text) =>
+      _animationCuesForPlan(prepareSpeech(text));
+
+  static List<SpeechAnimationCue> _animationCuesForPlan(SpeechPlan plan) {
     final result = _inferAnimationCuesPlain(plan.spokenText).toList();
     final groupedDirections = <int, List<String>>{};
     for (final direction in plan.stageDirections) {
@@ -516,6 +546,8 @@ class OfflineSpeechService extends ChangeNotifier
         while (offset < value.length) {
           final start = value.indexOf(term, offset);
           if (start < 0) break;
+          offset = start + term.length;
+          if (negatesSpeechCue(value, start)) continue;
           matches.add(
             SpeechAnimationCue(
               cue: pattern.cue,
@@ -524,7 +556,6 @@ class OfflineSpeechService extends ChangeNotifier
               priority: pattern.priority,
             ),
           );
-          offset = start + term.length;
         }
       }
     }

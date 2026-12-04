@@ -107,7 +107,9 @@ bool HasExtension(const char* extensions, const char* name) {
 
 VulkanProbeResult ProbeVulkan() {
     VulkanProbeResult output;
-    void* library = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
+    // Android GPU drivers can register thread-exit callbacks while probing.
+    // Keep their loader mapped after destroying the temporary device and instance.
+    void* library = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
     if (library == nullptr) return output;
     output.loader = true;
 
@@ -362,7 +364,7 @@ struct NnApiProbeResult {
 
 NnApiProbeResult ProbeNnApi() {
     NnApiProbeResult output;
-    void* library = dlopen("libneuralnetworks.so", RTLD_NOW | RTLD_LOCAL);
+    void* library = dlopen("libneuralnetworks.so", RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
     if (library == nullptr) return output;
     output.loader = true;
 

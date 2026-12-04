@@ -6,6 +6,7 @@ import 'package:talk2u/src/rendering/motion_policy.dart';
 import 'package:talk2u/src/theme/app_motion.dart';
 import 'package:talk2u/src/theme/app_shapes.dart';
 import 'package:talk2u/src/widgets/thinking_section.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 /// One transcript message.
 ///
@@ -65,21 +66,11 @@ class MessageBubble extends StatefulWidget {
 
 class _MessageBubbleState extends State<MessageBubble> {
   bool _isEditing = false;
-  late final TextEditingController _editController = TextEditingController(
-    text: widget.content,
-  );
-
-  @override
-  void didUpdateWidget(covariant MessageBubble oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.content != widget.content && !_isEditing) {
-      _editController.text = widget.content;
-    }
-  }
+  TextEditingController? _editController;
 
   @override
   void dispose() {
-    _editController.dispose();
+    _editController?.dispose();
     super.dispose();
   }
 
@@ -121,19 +112,18 @@ class _MessageBubbleState extends State<MessageBubble> {
   void _startEditing() {
     setState(() {
       _isEditing = true;
-      _editController.text = widget.content;
+      (_editController ??= TextEditingController()).text = widget.content;
     });
   }
 
   void _cancelEditing() {
     setState(() {
       _isEditing = false;
-      _editController.text = widget.content;
     });
   }
 
   void _submitEdit() {
-    final newContent = _editController.text.trim();
+    final newContent = _editController!.text.trim();
     if (newContent.isEmpty || newContent == widget.content) {
       _cancelEditing();
       return;
@@ -398,6 +388,25 @@ class _MessageBubbleState extends State<MessageBubble> {
   /// Counts full Markdown render constructions; exposed through [MessageBubble].
   static int _markdownBuildCount = 0;
 
+  Future<void> _openLink(String? href) async {
+    final uri = Uri.tryParse(href ?? '');
+    if (uri == null ||
+        (uri.scheme != 'https' && uri.scheme != 'http') ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
+      return;
+    }
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } on Exception {
+      // Report launcher failures through the same feedback as a rejected launch.
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(AppLocalizations.of(context).chatLinkFailed)),
+    );
+  }
+
   Widget _buildMarkdown(
     BuildContext context,
     ThemeData theme,
@@ -420,6 +429,7 @@ class _MessageBubbleState extends State<MessageBubble> {
       data: widget.content,
       selectable: true,
       contextMenuBuilder: _selectionMenu,
+      onTapLink: (_, href, _) => _openLink(href),
       styleSheet: MarkdownStyleSheet(
         p: theme.textTheme.bodyMedium?.copyWith(color: textColor, height: 1.5),
         code: theme.textTheme.bodySmall?.copyWith(

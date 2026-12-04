@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -46,6 +47,50 @@ class _PreviewPlayer extends Fake implements AudioPlayer {
 }
 
 void main() {
+  test(
+    'a spoken mixed-language title resolves directly to the official account-only recording',
+    () async {
+      final catalog = MusicCatalog(
+        fetch: (uri) async {
+          expect(uri.host, 'music.163.com');
+          if (uri.path == '/api/song/enhance/player/url') {
+            return {
+              'data': [
+                {'id': 1424460203, 'code': -110, 'url': null},
+              ],
+            };
+          }
+          expect(uri.queryParameters['s'], 'after hours The Weeknd');
+          return {
+            'result': {
+              'songs': [
+                {
+                  'id': 1424460203,
+                  'name': 'After Hours',
+                  'fee': 1,
+                  'duration': 361026,
+                  'artists': [
+                    {'name': 'The Weeknd'},
+                  ],
+                },
+              ],
+            },
+          };
+        },
+      );
+      final request = performanceRequest('我想听the weekend的after hours')!;
+      final track = (await catalog.search(request.title!)).single;
+      expect(track.name, 'After Hours');
+      expect(track.artist, 'The Weeknd');
+      expect(track.requiresAccount, isTrue);
+      expect(
+        await catalog.duration(track),
+        const Duration(milliseconds: 361026),
+      );
+      expect(track.store.queryParameters['id'], '1424460203');
+      await expectLater(catalog.playbackUrl(track), throwsFormatException);
+    },
+  );
   test(
     'an unchanged failed primary URL falls through to the mirror for the same recording',
     () async {
@@ -237,6 +282,7 @@ void main() {
       final catalog = MusicCatalog(
         fetch: (uri) async {
           hosts.add(uri.host);
+          if (uri.host == 'music.163.com') throw TimeoutException('official');
           if (uri.host.endsWith('.xyz')) throw TimeoutException('mirror');
           if (uri.queryParameters['types'] == 'url') {
             return {'url': 'https://m1.music.126.net/test.mp3'};
@@ -257,6 +303,7 @@ void main() {
       expect(track.name, 'After Hours');
       expect((await catalog.playbackUrl(track)).host, 'm1.music.126.net');
       expect(hosts, [
+        'music.163.com',
         'music-api.gdstudio.xyz',
         'music.gdstudio.org',
         'music-api.gdstudio.xyz',
@@ -295,6 +342,7 @@ void main() {
       final terms = <String>[];
       final catalog = MusicCatalog(
         fetch: (uri) async {
+          if (uri.host == 'music.163.com') throw TimeoutException('official');
           final query = uri.queryParameters['name']!;
           terms.add(query);
           return query == 'That Girl Olly Murs'
@@ -319,6 +367,7 @@ void main() {
       var searches = 0;
       final catalog = MusicCatalog(
         fetch: (uri) async {
+          if (uri.host == 'music.163.com') throw TimeoutException('official');
           expect(uri.queryParameters['name'], 'The Weeknd');
           searches++;
           return [
@@ -435,7 +484,7 @@ void main() {
           };
         },
       );
-      expect(await catalog.search('Track'), isEmpty);
+      await expectLater(catalog.search('Track'), throwsA(isA<HttpException>()));
       await expectLater(catalog.playbackUrl(track), throwsFormatException);
       await expectLater(catalog.duration(track), throwsFormatException);
     },

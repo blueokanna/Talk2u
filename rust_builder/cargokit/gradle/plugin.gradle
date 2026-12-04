@@ -134,7 +134,7 @@ class CargoKitPlugin implements Plugin<Project> {
 
             def platforms = com.flutter.gradle.FlutterPluginUtils
                 .getTargetPlatforms(project)
-                .findAll { it == "android-arm64" }
+                .findAll { it == "android-arm64" || (it == "android-x64" && project.hasProperty("talk2u.emulatorTest")) }
                 .collect()
             if (platforms.isEmpty()) {
                 throw new GradleException("Talk2U requires the android-arm64 Flutter target")

@@ -5,6 +5,14 @@
 /// here too because CJK and ASCII punctuation must be treated identically.
 library;
 
+final _negatedCue = RegExp(
+  r"(?:没有|没在|不是|并非|不会|不用|不必|不|没|别|\bnot|\bnever|\bdon't)\s*(?:那么|觉得|很|太|再|really|feel|be)?\s*$",
+  caseSensitive: false,
+);
+
+bool negatesSpeechCue(String text, int offset) =>
+    _negatedCue.hasMatch(text.substring(offset > 24 ? offset - 24 : 0, offset));
+
 /// A cue family plus the phrases that trigger it.
 class SpeechCuePattern {
   const SpeechCuePattern(this.cue, this.priority, this.terms);

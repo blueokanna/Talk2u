@@ -54,6 +54,8 @@ pub(crate) struct SendMessageRequest<'a> {
 
 pub struct ChatEngine {
     pub(crate) runtime_context: Option<String>,
+    pub(crate) persona: Option<String>,
+    pub(crate) spoken: bool,
     provider: ProviderRuntime,
     auxiliary_model: String,
     conversation_store: ConversationStore,
@@ -430,6 +432,8 @@ impl ChatEngine {
         Self {
             provider,
             runtime_context: None,
+            persona: None,
+            spoken: false,
             auxiliary_model,
             conversation_store,
             memory_engine,
@@ -1111,6 +1115,7 @@ impl ChatEngine {
             request.conversation,
             request.user_content,
             &memory_summaries,
+            self.persona.as_deref(),
         );
 
         let previous = self
@@ -1133,25 +1138,30 @@ impl ChatEngine {
             );
         }
 
-        Self::insert_before_last_user(
-            &mut enhanced_messages,
-            Self::system_message(SayDoDetector::build_style_prompt(request.message_type)),
-        );
-
-        let non_system_for_hint: Vec<&Message> = request
-            .conversation
-            .messages
-            .iter()
-            .filter(|m| m.role != MessageRole::System)
-            .collect();
-        Self::insert_before_last_user(
-            &mut enhanced_messages,
-            Self::system_message(Self::build_humanization_hint(
-                request.user_content,
-                &non_system_for_hint,
-                request.message_type,
-            )),
-        );
+        if self.persona.is_none() {
+            let recent = request.conversation.messages.iter().collect::<Vec<_>>();
+            Self::insert_before_last_user(
+                &mut enhanced_messages,
+                Self::system_message(SayDoDetector::build_style_prompt(request.message_type)),
+            );
+            Self::insert_before_last_user(
+                &mut enhanced_messages,
+                Self::system_message(Self::build_humanization_hint(
+                    request.user_content,
+                    &recent,
+                    request.message_type,
+                )),
+            );
+        } else if !self.spoken {
+            let style = match request.message_type {
+                MessageType::Say => "用角色平时发消息的语气接话。需要解释时把事情说清楚。",
+                MessageType::Do => "按角色设定写当前场景里的一小段动作，可配一句短台词。",
+                MessageType::Mixed => {
+                    "优先用角色自己的台词接话。角色扮演时，可以穿插少量动作描写。"
+                }
+            };
+            Self::insert_before_last_user(&mut enhanced_messages, Self::system_message(style));
+        }
 
         if let Some(previous_reply) = request.previous_reply {
             Self::insert_before_last_user(
@@ -1161,6 +1171,15 @@ impl ChatEngine {
         }
 
         if request.enable_thinking {
+            let persona_hash = {
+                let mut hasher = DefaultHasher::new();
+                enhanced_messages
+                    .iter()
+                    .find(|m| m.role == MessageRole::System)
+                    .map_or("", |m| m.content.as_str())
+                    .hash(&mut hasher);
+                hasher.finish()
+            };
             self.retrieve_knowledge_context(
                 request.conversation_id,
                 request.user_content,
@@ -1170,6 +1189,7 @@ impl ChatEngine {
             if let Ok(Some(distilled_state)) = self
                 .memory_engine
                 .load_distilled_state(request.conversation_id)
+                && (self.persona.is_none() || distilled_state.character_prompt_hash == persona_hash)
                 && !distilled_state.core_prompt.trim().is_empty()
             {
                 Self::insert_before_last_user(
@@ -1202,13 +1222,6 @@ impl ChatEngine {
                         .iter()
                         .flat_map(|s| s.core_facts.clone())
                         .collect();
-                    let mut hasher = DefaultHasher::new();
-                    let character_prompt = enhanced_messages
-                        .iter()
-                        .find(|m| m.role == MessageRole::System)
-                        .map(|m| m.content.as_str())
-                        .unwrap_or_default();
-                    character_prompt.hash(&mut hasher);
                     let distilled_state = DistilledSystemState {
                         core_prompt: distilled.clone(),
                         last_memory_count: memory_summaries_for_assess.len(),
@@ -1217,7 +1230,7 @@ impl ChatEngine {
                             .map(|s| s.compression_generation)
                             .max()
                             .unwrap_or(0),
-                        character_prompt_hash: hasher.finish(),
+                        character_prompt_hash: persona_hash,
                         last_turn_count: request.conversation.turn_count,
                         distilled_at: crate::api::clock::now_millis(),
                         core_facts_snapshot,
@@ -1267,7 +1280,7 @@ impl ChatEngine {
                          基于以上分析和知识库事实，以角色身份自然地回复用户。\n\
                          - 分析中提到的关键事实必须准确体现在回复中\n\
                          - 知识库中的事实不可矛盾或篡改\n\
-                         - 分析建议的情感策略必须执行\n\
+                         - 用角色自己的语气和已建立的关系回应对方\n\
                          - 不要在回复中提及分析过程本身\n\
                          - 回复必须完整，不要截断或省略\n\
                          - 像真人一样自然地表达，有情绪、有温度、有个性",
@@ -1308,20 +1321,29 @@ impl ChatEngine {
         conv: &Conversation,
         user_content: &str,
         memory_summaries: &[MemorySummary],
+        persona: Option<&str>,
     ) -> Vec<Message> {
         let mut enhanced_messages: Vec<Message> = Vec::new();
         const MAX_SYSTEM_MESSAGES: usize = 8;
         const MAX_SYSTEM_TOKENS: usize = 12_000;
         let mut system_token_budget: usize = 0;
+        if let Some(persona) = persona {
+            system_token_budget = Self::estimate_content_tokens(persona);
+            enhanced_messages.push(Self::system_message(persona));
+        }
+        let replaced = usize::from(persona.is_some());
         for (index, msg) in conv
             .messages
             .iter()
-            .filter(|message| message.role == MessageRole::System)
+            .filter(|message| {
+                message.role == MessageRole::System && !message.content.trim().is_empty()
+            })
             .take(MAX_SYSTEM_MESSAGES)
+            .skip(replaced)
             .enumerate()
         {
             let message_tokens = Self::estimate_content_tokens(&msg.content);
-            if index > 0 && system_token_budget + message_tokens > MAX_SYSTEM_TOKENS {
+            if index + replaced > 0 && system_token_budget + message_tokens > MAX_SYSTEM_TOKENS {
                 break;
             }
             let mut persona = msg.clone();
@@ -1342,7 +1364,7 @@ impl ChatEngine {
         {
             let mut short_term_prompt = String::new();
 
-            if !short_term.emotional_arc.is_empty() {
+            if persona.is_none() && !short_term.emotional_arc.is_empty() {
                 let arc_desc = MemoryEngine::describe_emotional_arc(&short_term.emotional_arc);
                 if !arc_desc.is_empty() {
                     short_term_prompt.push_str(&format!("【短期记忆·情绪轨迹】\n{}\n", arc_desc));
@@ -1473,7 +1495,7 @@ impl ChatEngine {
             .filter(|m| m.role != MessageRole::System)
             .collect();
 
-        if non_system.len() >= 2 {
+        if persona.is_none() && non_system.len() >= 2 {
             let cognitive_analysis = CognitiveEngine::analyze(&non_system);
             let pattern_labels = if cognitive_analysis.detected_patterns.is_empty() {
                 "无".to_string()
@@ -1548,17 +1570,11 @@ impl ChatEngine {
         selected_messages.reverse();
         enhanced_messages.extend(selected_messages);
 
-        let diversity_hint = Self::build_diversity_hint(&non_system);
-        if !diversity_hint.is_empty() {
-            enhanced_messages.push(Message {
-                id: String::new(),
-                role: MessageRole::System,
-                content: diversity_hint,
-                thinking_content: None,
-                model: "system".to_string(),
-                timestamp: 0,
-                message_type: MessageType::Say,
-            });
+        if persona.is_none() {
+            let diversity_hint = Self::build_diversity_hint(&non_system);
+            if !diversity_hint.is_empty() {
+                enhanced_messages.push(Self::system_message(diversity_hint));
+            }
         }
 
         enhanced_messages
@@ -1842,7 +1858,10 @@ impl ChatEngine {
             timestamp: crate::api::clock::now_millis(),
             message_type: message_type.clone(),
         };
-        let conv = Arc::new(self.conversation_store.add_user_turn(conversation_id, user_msg)?);
+        let conv = Arc::new(
+            self.conversation_store
+                .add_user_turn(conversation_id, user_msg)?,
+        );
         on_snapshot(Arc::clone(&conv));
         let (full_content, full_thinking) = self
             .generate_reply(
@@ -2370,13 +2389,39 @@ mod tests {
                 make_message(MessageRole::User, "我的小名叫毛毛。"),
             ];
             let enhanced =
-                ChatEngine::build_context_enhanced_messages(&conv, "我的小名叫毛毛。", &[]);
+                ChatEngine::build_context_enhanced_messages(&conv, "我的小名叫毛毛。", &[], None);
             let body = ChatEngine::build_request_body(&enhanced, "test-model", false);
             let turns = body["messages"].as_array().unwrap();
             assert!(turns[0]["content"].as_str().unwrap().contains(outgoing));
             assert_eq!(turns.last().unwrap()["content"], "我的小名叫毛毛。");
             assert_eq!(conv.messages[0].content, source);
         }
+    }
+
+    #[test]
+    fn current_persona_replaces_the_conversation_snapshot_on_the_wire() {
+        let store = ConversationStore::new("unused");
+        let mut conv = store.create_conversation();
+        conv.messages = vec![
+            make_message(MessageRole::System, "Call the user Sam."),
+            make_message(MessageRole::System, "Scene: the train station."),
+            make_message(MessageRole::Assistant, "Hi, Sam."),
+            make_message(MessageRole::User, "Do you remember my name?"),
+        ];
+        let enhanced = ChatEngine::build_context_enhanced_messages(
+            &conv,
+            "Do you remember my name?",
+            &[],
+            Some("Call the user Jo."),
+        );
+        let body = ChatEngine::build_request_body(&enhanced, "test-model", false);
+        let messages = body["messages"].as_array().unwrap();
+        let system = messages[0]["content"].as_str().unwrap();
+        assert!(system.starts_with("Call the user Jo."));
+        assert!(system.contains("Scene: the train station."));
+        assert!(!system.contains("Call the user Sam."));
+        assert_eq!(messages[1]["content"], "Hi, Sam.");
+        assert_eq!(conv.messages[0].content, "Call the user Sam.");
     }
 
     #[test]
@@ -2392,7 +2437,8 @@ mod tests {
             make_message(MessageRole::System, "later instruction"),
         ];
         let prompt = ChatEngine::regeneration_context(&conv, 3);
-        let enhanced = ChatEngine::build_context_enhanced_messages(&prompt, "second question", &[]);
+        let enhanced =
+            ChatEngine::build_context_enhanced_messages(&prompt, "second question", &[], None);
         let body = ChatEngine::build_request_body(&enhanced, "other-provider-model", false);
         let messages = body["messages"].as_array().unwrap();
         assert!(

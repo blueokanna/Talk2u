@@ -34,12 +34,11 @@ internal object FerPlus {
     }
 
     // Called on the analyzer's worker. A session is owned by one camera generation.
-    fun load(context: Context): Long {
-        val file = verifiedFile(context)
+    fun load(context: Context, verifiedModel: File): Long {
         val htp = Build.VERSION.SDK_INT >= 31 && (Build.SOC_MANUFACTURER.equals("Qualcomm", true) || Chipset.normalize(Build.SOC_MODEL).isNotEmpty())
         if (htp) check(QnnRuntime.prepare(context).ready) { "QNN HTP unavailable" }
         System.loadLibrary("moss")
-        return open(file.absolutePath, context.applicationInfo.nativeLibraryDir, htp)
+        return open(verifiedModel.absolutePath, context.applicationInfo.nativeLibraryDir, htp)
     }
 
     fun sample(image: Image, box: Rect, rotation: Int, pixels: FloatArray) {

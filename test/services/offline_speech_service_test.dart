@@ -7,6 +7,28 @@ import 'package:talk2u/src/services/offline_speech_service.dart';
 import 'package:talk2u/src/services/sherpa_speech_service.dart';
 
 void main() {
+  test(
+    'recognition length needs acoustic support and preserves short commands',
+    () {
+      bool accepts(String text, int ms) =>
+          SenseVoiceRecognition.fromMap({'text': text}).supportedByVoice(ms);
+      expect(accepts('停', 150), isTrue);
+      expect(accepts('wait', 180), isTrue);
+      expect(accepts('帮我查一下手机上有哪些应用', 140), isFalse);
+      expect(accepts('帮我查一下手机上有哪些应用', 1300), isTrue);
+      expect(accepts('……', 1300), isFalse);
+    },
+  );
+
+  test('a negated feeling does not animate or voice that feeling', () {
+    const line = '我没有生气。';
+    expect(OfflineSpeechService.prepareSpeech(line).emotion, isNot('angry'));
+    expect(
+      OfflineSpeechService.inferAnimationCue(line),
+      isNot(contains('angry')),
+    );
+    expect(OfflineSpeechService.inferAnimationCue('我生气了。'), contains('angry'));
+  });
   test('preserves SenseVoice ASR, LID, SER, and AED fields', () {
     final result = SenseVoiceRecognition.fromMap(const {
       'text': '你好',
@@ -141,6 +163,10 @@ void main() {
       expect(envelope, hasLength(2));
       expect(envelope.first, 0);
       expect(envelope.last, closeTo(0.495, 0.002));
+      expect(
+        buildWavAmplitudeEnvelope(file.path, rawRms: true).last,
+        closeTo(0.10, 0.001),
+      );
     });
 
     test('clamps loud audio and rejects invalid input', () {

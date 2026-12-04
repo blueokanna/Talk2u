@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:talk2u/src/lexicon/emotion_lexicon.dart';
+import 'package:talk2u/src/lexicon/speech_cue_lexicon.dart'
+    show negatesSpeechCue;
 import 'package:talk2u/src/services/speech_visual_filter.dart';
 
 /// A silent stage direction extracted from a reply, positioned in the spoken
@@ -583,9 +585,10 @@ abstract final class SpeechTextNormalizer {
         while (offset < value.length) {
           final index = value.indexOf(term, offset);
           if (index < 0) break;
+          offset = index + term.length;
+          if (negatesSpeechCue(value, index)) continue;
           scores[entry.key] =
               (scores[entry.key] ?? 0) + (term.length >= 2 ? 1.4 : 1.0);
-          offset = index + term.length;
         }
       }
     }

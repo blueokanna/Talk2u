@@ -2,9 +2,12 @@ package com.blue.talk2u
 
 import android.media.Image
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
+import java.io.File
 import java.util.concurrent.Executors
 import android.media.ImageReader
 import android.os.SystemClock
@@ -14,8 +17,9 @@ import com.google.mlkit.vision.face.FaceDetectorOptions
 
 /** Accessed on the main looper. ML Kit schedules inference on its own executor. */
 internal class FaceFrameAnalyzer(
-    context: Context,
+    private val context: Context,
     private val reader: ImageReader,
+    private val inferenceGate: CompanionInferenceGate,
     private val rotation: () -> Int,
     private val onFrame: (Int, Map<String, Double>?, Double) -> Unit,
     private val onFailure: () -> Unit,
@@ -26,21 +30,23 @@ internal class FaceFrameAnalyzer(
     private var busy = false
     private var closed = false
     private var nextFrameAt = 0L
+    private val power = context.getSystemService(PowerManager::class.java)
     private val worker = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     private val pixels = FloatArray(4096)
     private var handle = 0L // Accessed on the worker only
+    private lateinit var verifiedModel: File // Accessed on the worker only
     private var ready = false
 
     init {
         worker.execute {
-            try {
-                handle = FerPlus.load(context)
+            runCatching { FerPlus.verifiedFile(context) }.fold({ file ->
+                verifiedModel = file
                 main.post { ready = true }
-            } catch (error: Throwable) {
-                Log.e("Talk2UFerPlus", "Model initialization failed", error)
+            }, { error ->
+                Log.w("Talk2UFerPlus", "Model verification failed", error)
                 main.post { if (!closed) onFailure() }
-            }
+            })
         }
     }
 
@@ -73,22 +79,31 @@ internal class FaceFrameAnalyzer(
                             mirroredFace(box.left / width, box.top / height, box.right / width, box.bottom / height,
                                 0)
                         }
-                        if (position != null) {
+                        if (position != null && faces.size == 1) {
                             FerPlus.sample(frame, primary.boundingBox, angle, pixels)
-                            val count = faces.size
                             worker.execute {
-                                val result = runCatching { FerPlus.predict(handle, pixels) }
+                                val result = runCatching {
+                                    inferenceGate.tryClassify {
+                                        if (handle == 0L) handle = FerPlus.load(context, verifiedModel)
+                                        FerPlus.predict(handle, pixels)
+                                    }
+                                }
                                 main.post {
                                     try {
                                         if (!closed && rotation() == angle) result.fold({ scores ->
-                                            onFrame(count, position + mapOf("smile" to scores[1].toDouble(),
-                                                "sadness" to scores[3].toDouble()), brightness)
-                                        }, { onFailure() })
+                                            val face = if (scores == null) position else position + mapOf(
+                                                "smile" to scores[1].toDouble(), "sadness" to scores[3].toDouble(),
+                                            )
+                                            onFrame(1, face, brightness)
+                                        }, { error ->
+                                            Log.w("Talk2UFerPlus", "Classification failed", error)
+                                            onFailure()
+                                        })
                                     } finally { finishFrame(started) }
                                 }
                             }
                             queued = true
-                        } else onFrame(faces.size, null, brightness)
+                        } else onFrame(faces.size, position, brightness)
                     } else if (!closed) onFailure()
                 } catch (error: RuntimeException) {
                     Log.w("Talk2UFerPlus", "Camera frame analysis failed", error)
@@ -107,8 +122,18 @@ internal class FaceFrameAnalyzer(
 
     private fun finishFrame(started: Long) {
         busy = false
-        nextFrameAt = started + ((SystemClock.elapsedRealtime() - started) * 3).coerceIn(200L, 1200L)
-        if (closed) release()
+        if (closed) {
+            release()
+            return
+        }
+        val elapsed = SystemClock.elapsedRealtime() - started
+        val thermal = if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else 0
+        val minimumInterval = when {
+            thermal >= PowerManager.THERMAL_STATUS_SEVERE -> 1000L
+            thermal >= PowerManager.THERMAL_STATUS_MODERATE || power.isPowerSaveMode -> 500L
+            else -> 200L
+        }
+        nextFrameAt = started + (elapsed * 3).coerceIn(minimumInterval, 1200L)
     }
 
     // 64 luma samples from the camera's existing Y plane. Exposure belongs to

@@ -9,6 +9,153 @@ class AppLocalizationsEn extends AppLocalizations {
   AppLocalizationsEn([String locale = 'en']) : super(locale);
 
   @override
+  String get photoDayPartial =>
+      'Android has granted access to selected photos only.';
+
+  @override
+  String get photoDayDenied =>
+      'Allow photo access in Android to summarize your pictures.';
+
+  @override
+  String get photoDayUnavailable => 'I couldn’t read the local photo library.';
+
+  @override
+  String get photoDayUnclear => 'I couldn’t confidently identify the subjects.';
+
+  @override
+  String photoDaySummary(String date, int total, int analyzed) {
+    String _temp0 = intl.Intl.pluralLogic(
+      total,
+      locale: localeName,
+      other: '$total accessible photos',
+      one: 'one accessible photo',
+    );
+    return 'I found $_temp0 taken on $date. I analyzed $analyzed on this phone.';
+  }
+
+  @override
+  String photoDayLabel(String label, int count) {
+    return '$label ($count)';
+  }
+
+  @override
+  String photoDaySubjects(String subjects) {
+    return 'Subjects seen in the photos include $subjects.';
+  }
+
+  @override
+  String get lookupTopic => 'What would you like me to look up?';
+
+  @override
+  String get lookupOffline =>
+      'The phone is offline, so the search could not run.';
+
+  @override
+  String get lookupNoApps =>
+      'No matching launcher app was visible on this phone.';
+
+  @override
+  String get lookupNoPages => 'The search returned no results.';
+
+  @override
+  String get lookupWebFailed =>
+      'The search service did not return usable results.';
+
+  @override
+  String get lookupAppsFailed =>
+      'App information is unavailable on this phone.';
+
+  @override
+  String get lookupReadOnly =>
+      'That action is unavailable. I can run queries or export the current conversation with your approval.';
+
+  @override
+  String get agentClarify =>
+      'Send up to three queries at a time and spell out each action. For example, ‘Search online for Cubism; show my installed apps.’';
+
+  @override
+  String get agentChecking => 'Checking the request';
+
+  @override
+  String get agentSearching => 'Searching the web';
+
+  @override
+  String get agentReadingApps => 'Checking installed apps';
+
+  @override
+  String get agentReadingPhotos => 'Analyzing photos on this phone';
+
+  @override
+  String agentStep(String action, int step, int total) {
+    return '$action · $step of $total';
+  }
+
+  @override
+  String agentAppMatches(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count matching apps',
+      one: 'One matching app',
+    );
+    return '$_temp0 visible on this phone';
+  }
+
+  @override
+  String get agentWebMatches => 'From the search results';
+
+  @override
+  String get chatLinkFailed => 'Couldn\'t open this link.';
+
+  @override
+  String get agentSearchWeb => 'Search the web';
+
+  @override
+  String get agentInstalledApps => 'Installed apps';
+
+  @override
+  String get agentYesterdayPhotos => 'Yesterday\'s photos';
+
+  @override
+  String agentSearchPrompt(String query) {
+    return 'Search online for $query';
+  }
+
+  @override
+  String get agentAppsPrompt => 'Show my installed apps';
+
+  @override
+  String get agentPhotosPrompt => 'What photos did I take yesterday?';
+
+  @override
+  String get agentSearchTopic => 'Search topic';
+
+  @override
+  String get agentExportConversation => 'Export conversation';
+
+  @override
+  String get agentExportPrompt => 'Export this conversation';
+
+  @override
+  String get agentExportConfirmation =>
+      'Save the messages from this conversation to a plain-text file at a location you choose?';
+
+  @override
+  String get agentExportChooseLocation => 'Choose location';
+
+  @override
+  String get agentExportEmpty => 'There are no saved messages to export.';
+
+  @override
+  String get agentExportSaved => 'Conversation exported.';
+
+  @override
+  String get agentExportFailed => 'Couldn\'t save the conversation.';
+
+  @override
+  String get agentExportYou => 'You';
+
+  @override
   String get connectDesktopRuntime => 'Find a model on this computer';
 
   @override
@@ -88,6 +235,37 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get contactPermission =>
       'Allow Talk2U notifications in Android settings to receive invitations.';
+
+  @override
+  String get contactBackground =>
+      'Messages can arrive after you close Talk2U. Android may delay delivery.';
+
+  @override
+  String contactNext(String time) {
+    return 'Next scheduled contact: $time';
+  }
+
+  @override
+  String get contactOpenNotifications => 'Open notification settings';
+
+  @override
+  String get contactExactAlarms => 'Allow more timely delivery';
+
+  @override
+  String get morningContactNote =>
+      'Leaving you a little good morning. Take your time waking up.';
+
+  @override
+  String get morningContactWarm =>
+      'If you\'re up, good morning. I was thinking of you.';
+
+  @override
+  String get eveningContactNote =>
+      'Just came by to say goodnight. The rest can wait till tomorrow.';
+
+  @override
+  String get eveningContactWarm =>
+      'Dropping by to say goodnight. I\'m around if you feel like talking.';
 
   @override
   String get appTitle => 'Talk2U';
@@ -188,6 +366,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get recordingOpenOriginal => 'Open original track ↗';
 
   @override
+  String recordingOpenedOriginal(String title) {
+    return 'Opened the official track page for $title.';
+  }
+
+  @override
   String get companionPlaybackStopped => 'Playback stopped.';
 
   @override
@@ -284,7 +467,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get touchStepBackBlunt => 'Hentai! Back off!';
 
   @override
-  String get cameraObservationStart => 'Enable gaze following';
+  String get cameraObservationStart => 'Start observation session';
 
   @override
   String get userGenderPreference => 'Your gender';
@@ -312,14 +495,31 @@ class AppLocalizationsEn extends AppLocalizations {
       'FER+ could not start. Check the model and device runtime.';
 
   @override
-  String get cameraObservationStop => 'Stop camera observation';
+  String get cameraObservationStop => 'Stop observation session';
 
   @override
   String get cameraObservationDescription =>
-      'The character follows your face and can respond to a smile, a close-up or a dark frame. Analysis runs on this device. Low-memory devices use hardware face positions and sizes. Images stay in memory and are discarded. A photo can trigger detection. Leaving this screen or backgrounding the app closes the camera.';
+      'The front camera provides face and lighting cues. Observe and listen also opens the microphone for this session. Camera and microphone data are processed on this device. Session dialogue stays out of chat history. Leaving the chat or putting the app in the background closes both sensors.';
 
   @override
-  String get cameraObservationEnable => 'Enable camera';
+  String get cameraObservationEnable => 'Observe only';
+
+  @override
+  String get observationWithListening => 'Observe and listen';
+
+  @override
+  String get observationMute => 'Turn off microphone and keep observing';
+
+  @override
+  String get observationListeningStatus =>
+      'Observing and listening · Microphone enabled';
+
+  @override
+  String get observationReplyTimeout => 'The on-device reply took too long.';
+
+  @override
+  String get observationCaptionStatus =>
+      'Observing and listening · Microphone enabled, replies in captions';
 
   @override
   String get cameraObservationStarting => 'Starting camera';

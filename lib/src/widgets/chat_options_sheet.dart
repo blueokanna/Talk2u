@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:talk2u/l10n/generated/app_localizations.dart';
@@ -22,6 +23,9 @@ Future<void> showChatOptionsSheet(
   required VoidCallback onRestartStory,
   VoidCallback? onOpenSongbook,
   VoidCallback? onContactSettings,
+  VoidCallback? onReadReply,
+  ValueChanged<String>? onAgentRequest,
+  Widget? runtimeStatus,
   UiPreferences? preferences,
 }) {
   final theme = Theme.of(context);
@@ -42,6 +46,93 @@ Future<void> showChatOptionsSheet(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  ?runtimeStatus,
+                  if (onAgentRequest != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          ActionChip(
+                            avatar: const Icon(Icons.travel_explore, size: 18),
+                            label: Text(strings.agentSearchWeb),
+                            onPressed: chatState.isStreaming
+                                ? null
+                                : () async {
+                                    final query = await _askSearchTopic(
+                                      sheetContext,
+                                      strings,
+                                    );
+                                    if (query == null ||
+                                        !sheetContext.mounted ||
+                                        chatState.isStreaming) {
+                                      return;
+                                    }
+                                    Navigator.pop(sheetContext);
+                                    onAgentRequest(
+                                      strings.agentSearchPrompt(
+                                        jsonEncode(query),
+                                      ),
+                                    );
+                                  },
+                          ),
+                          if (Theme.of(context).platform ==
+                              TargetPlatform.android) ...[
+                            ActionChip(
+                              avatar: const Icon(Icons.apps_outlined, size: 18),
+                              label: Text(strings.agentInstalledApps),
+                              onPressed: chatState.isStreaming
+                                  ? null
+                                  : () {
+                                      Navigator.pop(sheetContext);
+                                      onAgentRequest(strings.agentAppsPrompt);
+                                    },
+                            ),
+                            ActionChip(
+                              avatar: const Icon(
+                                Icons.photo_library_outlined,
+                                size: 18,
+                              ),
+                              label: Text(strings.agentYesterdayPhotos),
+                              onPressed: chatState.isStreaming
+                                  ? null
+                                  : () {
+                                      Navigator.pop(sheetContext);
+                                      onAgentRequest(strings.agentPhotosPrompt);
+                                    },
+                            ),
+                          ],
+                          if (chatState.currentConversationId != null)
+                            ActionChip(
+                              avatar: const Icon(Icons.save_alt, size: 18),
+                              label: Text(strings.agentExportConversation),
+                              onPressed: chatState.isStreaming
+                                  ? null
+                                  : () {
+                                      Navigator.pop(sheetContext);
+                                      onAgentRequest(strings.agentExportPrompt);
+                                    },
+                            ),
+                        ],
+                      ),
+                    ),
+                  if (onReadReply != null)
+                    ListTile(
+                      leading: const Icon(Icons.volume_up_outlined),
+                      title: Text(strings.readLastReply),
+                      onTap: () {
+                        Navigator.pop(sheetContext);
+                        onReadReply();
+                      },
+                    ),
+                  if (chatState.selectedProvider?.supportsThinking == true)
+                    SwitchListTile(
+                      secondary: const Icon(Icons.psychology_outlined),
+                      title: Text(strings.thinking),
+                      value: chatState.enableThinking,
+                      onChanged: chatState.setEnableThinking,
+                    ),
                   if (chatState.currentCharacter != null) ...[
                     _OptionSection(
                       title: chatState.currentCharacter!.name,
@@ -226,6 +317,40 @@ Future<void> showChatOptionsSheet(
             ),
           ),
         ),
+      );
+    },
+  );
+}
+
+Future<String?> _askSearchTopic(
+  BuildContext context,
+  AppLocalizations strings,
+) {
+  var query = '';
+  return showDialog<String>(
+    context: context,
+    builder: (context) {
+      void submit() {
+        if (query.isNotEmpty) Navigator.pop(context, query);
+      }
+
+      return AlertDialog(
+        title: Text(strings.agentSearchWeb),
+        content: TextField(
+          autofocus: true,
+          maxLength: 120,
+          decoration: InputDecoration(labelText: strings.agentSearchTopic),
+          textInputAction: TextInputAction.search,
+          onChanged: (value) => query = value.trim(),
+          onSubmitted: (_) => submit(),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(strings.cancel),
+          ),
+          FilledButton(onPressed: submit, child: Text(strings.agentSearchWeb)),
+        ],
       );
     },
   );

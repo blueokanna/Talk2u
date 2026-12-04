@@ -166,6 +166,7 @@ abstract class RustLibApi extends BaseApi {
     required String conversationId,
     required String providerId,
     String? runtimeContext,
+    String? persona,
     required String model,
     required bool enableThinking,
   });
@@ -198,6 +199,8 @@ abstract class RustLibApi extends BaseApi {
     required String model,
     required bool enableThinking,
     String? runtimeContext,
+    String? persona,
+    required bool spoken,
   });
 
   Future<void> crateApiChatApiSetApiKey({required String apiKey});
@@ -990,6 +993,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String conversationId,
     required String providerId,
     String? runtimeContext,
+    String? persona,
     required String model,
     required bool enableThinking,
   }) {
@@ -1002,6 +1006,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_encode_String(conversationId, serializer);
             sse_encode_String(providerId, serializer);
             sse_encode_opt_String(runtimeContext, serializer);
+            sse_encode_opt_String(persona, serializer);
             sse_encode_String(model, serializer);
             sse_encode_bool(enableThinking, serializer);
             sse_encode_StreamSink_chat_stream_event_Sse(sink, serializer);
@@ -1021,6 +1026,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             conversationId,
             providerId,
             runtimeContext,
+            persona,
             model,
             enableThinking,
             sink,
@@ -1039,6 +1045,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           "conversationId",
           "providerId",
           "runtimeContext",
+          "persona",
           "model",
           "enableThinking",
           "sink",
@@ -1221,6 +1228,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required String model,
     required bool enableThinking,
     String? runtimeContext,
+    String? persona,
+    required bool spoken,
   }) {
     final sink = RustStreamSink<ChatStreamEvent>();
     unawaited(
@@ -1234,6 +1243,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_encode_String(model, serializer);
             sse_encode_bool(enableThinking, serializer);
             sse_encode_opt_String(runtimeContext, serializer);
+            sse_encode_opt_String(persona, serializer);
+            sse_encode_bool(spoken, serializer);
             sse_encode_StreamSink_chat_stream_event_Sse(sink, serializer);
             pdeCallFfi(
               generalizedFrbRustBinding,
@@ -1254,6 +1265,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             model,
             enableThinking,
             runtimeContext,
+            persona,
+            spoken,
             sink,
           ],
           apiImpl: this,
@@ -1272,6 +1285,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       "model",
       "enableThinking",
       "runtimeContext",
+      "persona",
+      "spoken",
       "sink",
     ],
   );

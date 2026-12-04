@@ -74,7 +74,14 @@ internal class RecordingLibrary(private val activity: Activity, messenger: Binar
                 "openMusic" -> {
                     val query = call.argument<String>("query").orEmpty().trim().take(240)
                     try {
-                        val search = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).putExtra(SearchManager.QUERY, query)
+                        val search = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                            putExtra(SearchManager.QUERY, query)
+                            val title = call.argument<String>("title").orEmpty()
+                            val artist = call.argument<String>("artist").orEmpty()
+                            if (title.isNotEmpty()) putExtra(MediaStore.EXTRA_MEDIA_TITLE, title)
+                            if (artist.isNotEmpty()) putExtra(MediaStore.EXTRA_MEDIA_ARTIST, artist)
+                            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, if (title.isEmpty()) MediaStore.Audio.Artists.ENTRY_CONTENT_TYPE else MediaStore.Audio.Media.ENTRY_CONTENT_TYPE)
+                        }
                         try { activity.startActivity(search) } catch (_: ActivityNotFoundException) {
                             val site = Uri.parse("https://music.apple.com/search").buildUpon().appendQueryParameter("term", query).build()
                             activity.startActivity(Intent(Intent.ACTION_VIEW, site))

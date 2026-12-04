@@ -188,7 +188,7 @@ class CameraObservationService {
         if (!_acceptObservations && (state.isObserving || state.isStarting)) {
           return;
         }
-        if (state.sequence > 0 && state.sequence < _lastNativeSequence) return;
+        if (state.sequence > 0 && state.sequence <= _lastNativeSequence) return;
         _publish(state);
       },
       onError: (Object error) {

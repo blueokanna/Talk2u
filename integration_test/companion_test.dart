@@ -10,12 +10,15 @@ import 'package:path_provider/path_provider.dart';
 import 'package:talk2u/l10n/generated/app_localizations.dart';
 import 'package:talk2u/main.dart' as app;
 import 'package:talk2u/src/services/call_session.dart';
+import 'package:talk2u/src/services/companion_lookup.dart';
 import 'package:talk2u/src/services/camera_observation_service.dart';
 import 'package:talk2u/src/services/companion_behavior.dart';
 import 'package:talk2u/src/services/contact_schedule.dart';
 import 'package:talk2u/src/rust/api/chat_api.dart' as chat;
 import 'package:talk2u/src/services/moss_tts_service.dart';
 import 'package:talk2u/src/services/offline_speech_service.dart';
+import 'package:talk2u/src/services/offline_llm_service.dart';
+import 'package:talk2u/src/prompts/persona_prompts.dart';
 import 'package:talk2u/src/lexicon/song_score.dart';
 import 'package:talk2u/src/widgets/chat_execution_status.dart';
 import 'package:talk2u/src/widgets/live2d_avatar.dart';
@@ -137,6 +140,56 @@ void main() {
     });
   }
 
+  if (const bool.fromEnvironment('COMPANION_DEVICE_LLM')) {
+    testWidgets('local 4B on Android resolves lookup and answers in character', (
+      tester,
+    ) async {
+      final local = OfflineLlmService.instance;
+      await local.initialize();
+      expect(local.modelReady, isTrue);
+      Future<String> infer(String system, String user) => local.generate([
+        OfflineChatMessage(role: 'system', content: system),
+        OfflineChatMessage(role: 'user', content: user),
+      ], maxTokens: 128);
+      final lookup = await CompanionLookup.resolve(
+        '能帮我去网上找一找 Live2D Cubism 的资料吗',
+        infer,
+      );
+      expect(lookup?.query, 'Live2D Cubism');
+      final evidence = await lookup!.run(disconnected: false);
+      expect(
+        evidence.data.toLowerCase(),
+        contains('live2d'),
+        reason: evidence.message,
+      );
+      expect(evidence.sources, isNotEmpty);
+      debugPrint(
+        'PLK110 web query ${lookup.query}, sources ${evidence.sources.map((url) => url.host).join(', ')}',
+      );
+      final appLookup = CompanionLookup.fromUser('手机上有没有安装Talk2U')!;
+      final appResult = await appLookup.run(disconnected: true);
+      expect(appResult.data, contains('com.blue.talk2u.companioncheck'));
+      for (final name in ['大肥鱼', 'DeepSeek', '阿梨']) {
+        final persona = name == '大肥鱼'
+            ? defaultCompanionPrompt
+            : characterSystemPrompt(
+                name: name,
+                gender: '',
+                setting: name == 'DeepSeek'
+                    ? deepSeekDescription
+                    : '喜欢夜跑和蓝调的排练伙伴',
+                description: '',
+                dialogueExample: '',
+                userName: '',
+                userSetting: '',
+              );
+        final answer = await infer(persona, '你叫什么？用一句话说说你的喜好。');
+        debugPrint('PLK110 ${local.activeBackend} $name => $answer');
+        expect(answer.toLowerCase(), contains(name.toLowerCase()));
+      }
+    }, timeout: const Timeout(Duration(minutes: 4)));
+  }
+
   testWidgets('chat input drives choreography and sung lip sync on Mao', (
     tester,
   ) async {
@@ -206,6 +259,16 @@ void main() {
     const sensors = bool.fromEnvironment('COMPANION_DEVICE_SENSORS');
     const music = bool.fromEnvironment('COMPANION_DEVICE_MUSIC');
     final strings = AppLocalizations.of(tester.element(avatar));
+    Future<CallSession> readSession() async {
+      await tester.tap(find.byTooltip(strings.companionChatOptions));
+      await tester.pump(const Duration(milliseconds: 500));
+      final status = find.byType(ChatExecutionStatus);
+      final session = tester.widget<ChatExecutionStatus>(status).session!;
+      Navigator.of(tester.element(status)).pop();
+      await tester.pump(const Duration(milliseconds: 500));
+      return session;
+    }
+
     if (music) {
       await request('我想要听许巍的歌曲');
       final artist = find.textContaining('· 许巍');
@@ -242,6 +305,9 @@ void main() {
       await tester.tap(find.byTooltip(strings.cameraObservationStart));
       await tester.pump(const Duration(milliseconds: 500));
       await tester.tap(find.text(strings.cameraObservationEnable));
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.tap(find.byTooltip(strings.companionChatOptions));
+      await tester.pump(const Duration(milliseconds: 500));
       CameraObservationState state() => tester
           .widgetList<CameraObservationBanner>(
             find.byType(CameraObservationBanner),
@@ -252,8 +318,15 @@ void main() {
       debugPrint(
         'Foreground camera RSS ${ProcessInfo.currentRss ~/ 1048576} MiB, luma available ${state().luma != null}',
       );
-      await tester.tap(find.byTooltip(strings.cameraObservationStop).first);
+      await tester.tap(
+        find.descendant(
+          of: find.byType(CameraObservationBanner),
+          matching: find.byTooltip(strings.cameraObservationStop),
+        ),
+      );
       await _waitFor(tester, () => state().status == 'stopped');
+      Navigator.of(tester.element(find.byType(CameraObservationBanner))).pop();
+      await tester.pump(const Duration(milliseconds: 500));
     }
     final voice = MossTtsService.instance;
     await voice.initialize();
@@ -385,9 +458,7 @@ void main() {
           'Device microphone ${speech.captureSource}, RMS $energy, AEC ${speech.echoCancellationVerified}',
         );
         await speech.stopListening();
-        final session = tester
-            .widget<ChatExecutionStatus>(find.byType(ChatExecutionStatus))
-            .session!;
+        final session = await readSession();
         await session.start();
         final interruptions = session.bargeInCount;
         final leaks = <String>[];
@@ -412,11 +483,34 @@ void main() {
           await subscription.cancel();
           await session.stop();
         }
+        await session.start(voiceInterruptions: true);
+        try {
+          expect(
+            session.acousticBargeIn,
+            isTrue,
+            reason: 'Requires verified AEC on the active audio route',
+          );
+          final before = session.bargeInCount;
+          final transcripts = <String>[];
+          final sub = speech.transcripts.listen(transcripts.add);
+          try {
+            final playing = session.onResponseCompleted(
+              '我刚走到海边，听见浪花轻轻拍在岸上。我们明天还可以再来。',
+            );
+            await _waitFor(tester, () => voice.speaking && speech.listening);
+            await playing;
+            await tester.pump(const Duration(seconds: 4));
+            expect(session.bargeInCount, before);
+            expect(transcripts, isEmpty);
+          } finally {
+            await sub.cancel();
+          }
+        } finally {
+          await session.stop();
+        }
       }
       final replay = replayPath.isEmpty ? null : _ReplayMicrophone(tester);
-      final session = tester
-          .widget<ChatExecutionStatus>(find.byType(ChatExecutionStatus))
-          .session!;
+      final session = await readSession();
       await _waitFor(
         tester,
         () => find.byTooltip(strings.startContinuousCall).evaluate().isNotEmpty,
@@ -434,7 +528,16 @@ void main() {
       );
       debugPrint('Companion device background call window');
       await tester.pump(const Duration(seconds: 5));
-      expect(speech.listening, isTrue);
+      // The UI can finish generating its greeting after the first capture
+      // window. Half-duplex calls resume capture when that greeting finishes.
+      await _waitFor(
+        tester,
+        () =>
+            session.phase == CallPhase.listening &&
+            speech.listening &&
+            (replay == null || replay.ready),
+        timeout: const Duration(minutes: 3),
+      );
       final restart = Stopwatch()..start();
       if (replay == null) {
         await request('给我唱首歌');
@@ -576,6 +679,11 @@ void main() {
 class _ReplayMicrophone {
   _ReplayMicrophone(WidgetTester tester) {
     final messenger = tester.binding.defaultBinaryMessenger;
+    // A fixture has no physical microphone to keep alive in the background.
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('talk2u/background_audio'),
+      (_) async => null,
+    );
     messenger.setMockMethodCallHandler(
       const MethodChannel('com.llfbandit.record/messages'),
       (call) async => switch (call.method) {

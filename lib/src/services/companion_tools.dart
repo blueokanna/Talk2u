@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:talk2u/src/lexicon/companion_lexicon.dart';
 import 'package:talk2u/src/prompts/companion_tool_prompt.dart';
+import 'package:talk2u/src/services/companion_agent.dart';
 
 // Avoid a second generation on unrelated conversation. Unambiguous invitations
 // can also run before a model is installed or a remote provider is configured.
@@ -9,6 +10,10 @@ Future<CompanionPerformance?> resolveCompanionTool(
   String text,
   Future<String> Function(String instructions, String user) infer,
 ) async {
+  if (CompanionAgentPlan.fromUser(text) != null ||
+      declinesPerformance.hasMatch(text)) {
+    return null;
+  }
   final direct = performanceRequest(text);
   if (direct != null ||
       text.length > 500 ||

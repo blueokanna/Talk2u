@@ -46,6 +46,8 @@ Future<void> _initializeDesktopCef() async {
 /// renderer is active. Performances are delivered through the same cue channel
 /// the speech timeline uses, so they are ordered with spoken cues.
 class Live2dAvatarController extends ChangeNotifier {
+  VoidCallback? _openDiagnostics;
+  void showDiagnostics() => _openDiagnostics?.call();
   String _cue = '';
   int _revision = 0;
 
@@ -85,6 +87,8 @@ class Live2dAvatarController extends ChangeNotifier {
   }
 }
 
+enum AvatarAttention { idle, listening, thinking }
+
 class Live2dAvatar extends StatefulWidget {
   final String modelPath;
   final Live2dAvatarController? controller;
@@ -94,6 +98,9 @@ class Live2dAvatar extends StatefulWidget {
   /// Set false for hidden IndexedStack/Offstage children. Route visibility also
   /// follows TickerMode; paint occlusion cannot be inferred by a platform view.
   final bool visible;
+  final bool showDiagnosticsButton;
+  final bool highRefreshRate;
+  final AvatarAttention attention;
 
   const Live2dAvatar({
     super.key,
@@ -102,6 +109,9 @@ class Live2dAvatar extends StatefulWidget {
     this.onTap,
     this.onTouch,
     this.visible = true,
+    this.showDiagnosticsButton = true,
+    this.highRefreshRate = true,
+    this.attention = AvatarAttention.idle,
   });
 
   @override
@@ -145,8 +155,10 @@ class _Live2dAvatarState extends State<Live2dAvatar>
     _invoke('setRenderPolicy', {
       'active': _active,
       'reducedMotion': _reducedMotion,
+      'highRefreshRate': widget.highRefreshRate,
     });
     if (_active && _rendererReady) {
+      _syncAttention();
       _pushSpeechState();
       _syncController();
     }
@@ -179,6 +191,7 @@ class _Live2dAvatarState extends State<Live2dAvatar>
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     OfflineSpeechService.instance.addListener(_syncMouth);
     widget.controller?.addListener(_syncController);
+    widget.controller?._openDiagnostics = _showDiagnostics;
     _lastControllerRevision = widget.controller?.revision ?? -1;
     if (_usesDesktopRenderer) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -197,6 +210,10 @@ class _Live2dAvatarState extends State<Live2dAvatar>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller?.removeListener(_syncController);
+      if (oldWidget.controller?._openDiagnostics == _showDiagnostics) {
+        oldWidget.controller?._openDiagnostics = null;
+      }
+      widget.controller?._openDiagnostics = _showDiagnostics;
       oldWidget.controller?._supportedCues = const {};
       widget.controller?._supportedCues = _supportedCues;
       widget.controller?.addListener(_syncController);
@@ -204,9 +221,17 @@ class _Live2dAvatarState extends State<Live2dAvatar>
     }
     if (oldWidget.modelPath != widget.modelPath) {
       _restartRenderer();
-    } else if (oldWidget.visible != widget.visible) {
+    } else if (oldWidget.visible != widget.visible ||
+        oldWidget.highRefreshRate != widget.highRefreshRate) {
       _syncRenderPolicy();
+    } else if (oldWidget.attention != widget.attention) {
+      _syncAttention();
     }
+  }
+
+  void _syncAttention() {
+    if (!_active || !_rendererReady || _channel == null) return;
+    _invoke('setAttention', {'phase': widget.attention.name});
   }
 
   void _syncController({bool force = false}) {
@@ -263,13 +288,17 @@ class _Live2dAvatarState extends State<Live2dAvatar>
     }
     _wasSpeaking = speech.speaking;
     final value = speech.amplitude;
-    if (!force && (value - _lastAmplitude).abs() < 0.025) return;
+    final changedClosure = (value == 0) != (_lastAmplitude == 0);
+    if (!force && !changedClosure && (value - _lastAmplitude).abs() < 0.025) {
+      return;
+    }
     _lastAmplitude = value;
     _invoke('setMouth', {'value': value});
   }
 
   void _invoke(String method, Map<String, Object> arguments) {
     _channel?.invokeMethod<void>(method, arguments).catchError((_) {});
+    if (_desktopController == null && _windowsController == null) return;
     var script = switch (method) {
       'setRenderPolicy' =>
         'window.Talk2UFrameGate?.setPolicy(${jsonEncode(arguments)})',
@@ -692,6 +721,9 @@ class _Live2dAvatarState extends State<Live2dAvatar>
 
   @override
   void dispose() {
+    if (widget.controller?._openDiagnostics == _showDiagnostics) {
+      widget.controller?._openDiagnostics = null;
+    }
     widget.controller?._supportedCues = const {};
     _viewGeneration++;
     WidgetsBinding.instance.removeObserver(this);
@@ -726,6 +758,7 @@ class _Live2dAvatarState extends State<Live2dAvatar>
                 'modelPath': widget.modelPath,
                 'active': _active,
                 'reducedMotion': _reducedMotion,
+                'highRefreshRate': widget.highRefreshRate,
                 'backgroundColor': Theme.of(
                   context,
                 ).colorScheme.surface.toARGB32(),
@@ -802,7 +835,7 @@ class _Live2dAvatarState extends State<Live2dAvatar>
                 ),
               ),
             ),
-          if (_readyDetails != null)
+          if (widget.showDiagnosticsButton && _readyDetails != null)
             Align(
               alignment: Alignment.topRight,
               child: SafeArea(

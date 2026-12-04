@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -13,6 +14,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:talk2u/src/l10n/app_strings.dart';
 import 'package:talk2u/src/services/pcm_capture.dart';
+import 'package:talk2u/src/services/moss_tts_service.dart';
+import 'package:talk2u/src/services/turn_taking.dart';
 
 @immutable
 class SenseVoiceRecognition {
@@ -20,6 +23,19 @@ class SenseVoiceRecognition {
   final String language;
   final String emotion;
   final String event;
+
+  // Count syllabic scripts by character and alphabetic text by word. This
+  // rejects a long decoder completion on a click without excluding a short yes.
+  static final _units = RegExp(
+    r"[A-Za-z0-9]+(?:'[A-Za-z]+)?|[\p{L}\p{N}]",
+    unicode: true,
+  );
+  bool supportedByVoice(int voicedMilliseconds) {
+    final units = _units.allMatches(text).length;
+    return voicedMilliseconds >= 120 &&
+        units > 0 &&
+        units <= 2 + voicedMilliseconds * 0.016;
+  }
 
   const SenseVoiceRecognition({
     required this.text,
@@ -69,6 +85,13 @@ class _SenseVoicePackage {
   });
 }
 
+typedef _SpeechSegment = ({
+  Uint8List pcm,
+  int voicedMilliseconds,
+  DateTime? start,
+  DateTime? end,
+});
+
 class SherpaSpeechService extends ChangeNotifier {
   SherpaSpeechService._();
 
@@ -78,11 +101,16 @@ class SherpaSpeechService extends ChangeNotifier {
   static const engineLicense = 'Apache-2.0';
   static const asrModelName = 'SenseVoice 2024-07-17 INT8 (SM8750/SM8850 QNN)';
   static const _sampleRate = 16000;
+  final _captureGate = ReferenceAnchoredEchoGate();
+  DateTime? _firstVoice, _lastVoice;
+  int _firstVoiceByte = 0, _lastVoiceByte = 0;
 
   /// Ceiling for one utterance. The QNN window is 10 s and Kotlin transcribes
   /// longer audio window by window, so this only bounds memory.
   static const _maxAudioSeconds = 60;
   static const _maxPcmBytes = _sampleRate * _maxAudioSeconds * 2;
+  static const _paddingBytes = _sampleRate * 2 * 320 ~/ 1000;
+  static const _continuousPcmBytes = _sampleRate * 10 * 2;
   static const _manifestName = 'talk2u-sensevoice-manifest.json';
   static const _runtimeChannel = MethodChannel('talk2u/sensevoice_qnn');
   static const _senseVoicePackages = <String, _SenseVoicePackage>{
@@ -118,18 +146,27 @@ class SherpaSpeechService extends ChangeNotifier {
     ),
   };
 
-  final AudioRecorder _permissionRecorder = AudioRecorder();
+  AudioRecorder? _permissionRecorder;
   Future<bool> requestMicrophonePermission() =>
-      _permissionRecorder.hasPermission();
+      (_permissionRecorder ??= AudioRecorder()).hasPermission();
   final StreamController<String> _recognitionController =
       StreamController<String>.broadcast();
   final StreamController<SenseVoiceRecognition> _recognitionDetailsController =
       StreamController<SenseVoiceRecognition>.broadcast();
   final StreamController<double> _energyController =
       StreamController<double>.broadcast();
+  final _captureErrors = StreamController<Object>.broadcast();
+  final _segments = Queue<_SpeechSegment>();
   PcmCapture? _capture;
   StreamSubscription<Uint8List>? _recordingSubscription;
   Timer? _recordingTimeout;
+  Timer? _frameWatchdog;
+  Timer? _runtimeReleaseTimer;
+  final _frameClock = Stopwatch();
+  Future<void>? _segmentDrain;
+  int? _recognizingRevision;
+  bool _continuous = false;
+  bool _retryWithRecorder = false;
   Future<void>? _initialization;
   Future<void>? _startOperation;
   Future<String?>? _stopOperation;
@@ -150,6 +187,7 @@ class SherpaSpeechService extends ChangeNotifier {
   bool extracting = false;
   bool listening = false;
   bool recognizing = false;
+  int _captureRevision = 0;
 
   /// True unless a recognition attempt failed. The QNN link is checked at build
   /// time and at load time; this flag only tracks whether the last attempt worked.
@@ -187,6 +225,12 @@ class SherpaSpeechService extends ChangeNotifier {
   /// Per-frame RMS of the active capture, published while listening so the turn
   /// taking gate can reason about echo without owning the microphone.
   Stream<double> get frameEnergies => _energyController.stream;
+  Stream<Object> get captureErrors => _captureErrors.stream;
+  bool get pendingSpeech =>
+      _continuous &&
+      (_firstVoice != null ||
+          _recognizingRevision == _captureRevision ||
+          _segments.isNotEmpty);
 
   AudioCaptureCapabilities captureCapabilities =
       const AudioCaptureCapabilities();
@@ -195,6 +239,7 @@ class SherpaSpeechService extends ChangeNotifier {
       captureCapabilities.hardwareEchoCancellation;
 
   String get captureSource => captureCapabilities.source;
+  bool get capturing => listening && _capture != null;
 
   Future<Directory> _rootDirectory() async {
     final support = await getApplicationSupportDirectory();
@@ -606,12 +651,14 @@ class SherpaSpeechService extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> startListening() {
+  Future<void> startListening({bool continuous = false}) {
     final activeStart = _startOperation;
     if (activeStart != null) return activeStart;
-    if (listening || recognizing || _stopOperation != null) {
+    if (listening || (!continuous && recognizing) || _stopOperation != null) {
       return Future.value();
     }
+    _runtimeReleaseTimer?.cancel();
+    _continuous = continuous;
     listening = true;
     lastError = null;
     lastErrorCode = null;
@@ -624,67 +671,58 @@ class SherpaSpeechService extends ChangeNotifier {
   }
 
   Future<void> _startListeningOnce() async {
+    final revision = _captureRevision;
     try {
       await initialize();
+      if (revision != _captureRevision) return;
       if (!asrReady) {
         throw StateError(AppStrings.current.senseVoiceNotInstalled);
       }
-      if (!await _permissionRecorder.hasPermission()) {
+      if (!await requestMicrophonePermission()) {
         throw StateError(AppStrings.current.micPermissionDenied);
       }
-      _recordedAudio = BytesBuilder(copy: false);
-      _speechDetected = false;
+      if (revision != _captureRevision) return;
+      _resetSegment();
       _vadStopping = false;
-      _voicedMilliseconds = 0;
-      _silenceMilliseconds = 0;
       _noiseFloor = 0.003;
-      final capture = await _openCapture();
+      final capture = await _openCapture(revision);
+      if (capture == null) return;
+      if (revision != _captureRevision) {
+        await capture.dispose();
+        return;
+      }
       _capture = capture;
+      _captureGate
+        ..reset()
+        ..bindHardwareEchoCancellation(echoCancellationVerified);
       _recordingSubscription = capture.frames.listen(
-        (chunk) {
-          final recorded = _recordedAudio;
-          if (recorded == null || _vadStopping) return;
-          final remaining = _maxPcmBytes - recorded.length;
-          if (remaining <= 0) {
-            _vadStopping = true;
-            _stopListeningInBackground();
-            return;
-          }
-          final acceptedLength = math.min(chunk.length, remaining) & ~1;
-          if (acceptedLength > 0) {
-            final accepted = acceptedLength == chunk.length
-                ? chunk
-                : Uint8List.sublistView(chunk, 0, acceptedLength);
-            recorded.add(accepted);
-            _updateVoiceActivity(accepted);
-          }
-          if (recorded.length >= _maxPcmBytes && !_vadStopping) {
-            _vadStopping = true;
-            _stopListeningInBackground();
-          }
-        },
-        onError: (Object error) {
-          lastError = error.toString();
-          lastErrorCode = 'sensevoice_recognition_failed';
-          if (listening) {
-            unawaited(stopListening().catchError((_) => null));
-          } else {
-            notifyListeners();
-          }
-        },
+        _handleFrame,
+        onError: (Object error) => _handleCaptureError(error),
         cancelOnError: true,
       );
       if (listening) {
-        _recordingTimeout = Timer(
-          const Duration(seconds: _maxAudioSeconds),
-          _stopListeningInBackground,
-        );
+        notifyListeners();
+        if (_continuous) {
+          _frameClock
+            ..reset()
+            ..start();
+          _frameWatchdog = Timer.periodic(const Duration(seconds: 1), (_) {
+            if (_frameClock.elapsedMilliseconds >= 3000) {
+              _handleCaptureError(StateError('Microphone stopped sending PCM'));
+            }
+          });
+        } else {
+          _recordingTimeout = Timer(
+            const Duration(seconds: _maxAudioSeconds),
+            _stopListeningInBackground,
+          );
+        }
       }
     } catch (error) {
       listening = false;
       _vadStopping = false;
       _recordedAudio = null;
-      await _capture?.stop();
+      await _capture?.dispose();
       _capture = null;
       _setLastError('sensevoice_recognition_failed', error.toString());
       notifyListeners();
@@ -696,40 +734,131 @@ class SherpaSpeechService extends ChangeNotifier {
   /// microphone when the platform refuses to attach a canceller. The reported
   /// capabilities are what the call layer uses to decide whether it may keep
   /// listening during playback.
-  Future<PcmCapture> _openCapture() async {
-    if (supported) {
+  Future<PcmCapture?> _openCapture(int revision) async {
+    if (supported && !_retryWithRecorder) {
       final probe = await FullDuplexPcmCapture.probe();
+      if (revision != _captureRevision) return null;
       if (probe.echoCancellerAvailable) {
         final capture = FullDuplexPcmCapture();
-        final capabilities = await capture.start();
-        if (capabilities.available) {
-          captureCapabilities = capabilities;
-          return capture;
+        try {
+          final capabilities = await capture.start();
+          if (capabilities.available && capabilities.lastError == null) {
+            captureCapabilities = capabilities;
+            return capture;
+          }
+        } on PlatformException {
+          // Fall back to the regular microphone if the OEM call path fails.
+        } on MissingPluginException {
+          // Older platform implementations may only expose the recorder.
         }
         await capture.dispose();
       }
     }
+    if (revision != _captureRevision) return null;
     final capture = RecorderPcmCapture();
-    captureCapabilities = await capture.start();
-    return capture;
+    try {
+      captureCapabilities = await capture.start();
+      return capture;
+    } catch (_) {
+      await capture.dispose();
+      rethrow;
+    }
   }
 
-  static double frameRms(Uint8List chunk) {
-    final sampleCount = chunk.length ~/ 2;
-    if (sampleCount == 0) return 0;
-    final data = ByteData.sublistView(chunk, 0, sampleCount * 2);
-    var energy = 0.0;
-    for (var index = 0; index < sampleCount; index++) {
-      final sample = data.getInt16(index * 2, Endian.little) / 32768.0;
-      energy += sample * sample;
+  void _handleCaptureError(Object error, {bool tryFallback = true}) {
+    if (!listening) return;
+    _setLastError('sensevoice_recording_failed', error.toString());
+    final useRecorder = tryFallback && _capture is FullDuplexPcmCapture;
+    captureCapabilities = const AudioCaptureCapabilities();
+    unawaited(_discardCapture().catchError((Object _) {}));
+    _retryWithRecorder = useRecorder;
+    _captureErrors.add(error);
+  }
+
+  void _handleFrame(Uint8List chunk) {
+    if (_recordedAudio == null || _vadStopping) return;
+    _frameClock.reset();
+    // Normalize the recorder plug-in's potentially larger chunks for the VAD
+    // and echo gate, which consume approximately 20 ms per event.
+    final limit = _continuous ? _continuousPcmBytes : _maxPcmBytes;
+    const frameBytes = _sampleRate * 2 * 20 ~/ 1000;
+    for (var offset = 0; offset + 1 < chunk.length && !_vadStopping;) {
+      final recorded = _recordedAudio;
+      if (recorded == null) return;
+      final length =
+          math.min(
+            math.min(chunk.length - offset, frameBytes),
+            limit - recorded.length,
+          ) &
+          ~1;
+      if (length > 0) {
+        final frame = Uint8List.sublistView(chunk, offset, offset + length);
+        recorded.add(frame);
+        _updateVoiceActivity(frame);
+        offset += length;
+      }
+      if (identical(recorded, _recordedAudio) && recorded.length >= limit) {
+        _finishSegment();
+      }
+      if (identical(recorded, _recordedAudio) &&
+          _firstVoice == null &&
+          recorded.length > _paddingBytes * 2) {
+        final bytes = recorded.takeBytes();
+        recorded.add(
+          Uint8List.sublistView(bytes, bytes.length - _paddingBytes),
+        );
+      }
     }
-    return math.sqrt(energy / sampleCount);
+  }
+
+  void _resetSegment() {
+    _recordedAudio = BytesBuilder(copy: false);
+    _firstVoice = _lastVoice = null;
+    _firstVoiceByte = _lastVoiceByte = 0;
+    _speechDetected = false;
+    _voicedMilliseconds = _silenceMilliseconds = 0;
+  }
+
+  void _finishSegment() {
+    if (!_continuous) {
+      _stopListeningInBackground();
+      return;
+    }
+    final segment = _takeSegment();
+    _resetSegment();
+    if (segment == null) return;
+    // Bound retained audio if the accelerator stalls. Surface overload instead
+    // of queuing arbitrarily old speech for a later, out-of-context response.
+    if (_segments.length == 2) {
+      _handleCaptureError(
+        StateError('Speech recognition could not keep up'),
+        tryFallback: false,
+      );
+      return;
+    }
+    _segments.addLast(segment);
+    _segmentDrain ??= _drainSegments().whenComplete(() {
+      _segmentDrain = null;
+    });
+  }
+
+  Future<void> _drainSegments() async {
+    while (_segments.isNotEmpty) {
+      final revision = _captureRevision;
+      try {
+        await _recognizeSegment(_segments.removeFirst(), revision);
+      } catch (error) {
+        if (revision == _captureRevision) {
+          _handleCaptureError(error, tryFallback: false);
+        }
+      }
+    }
   }
 
   void _updateVoiceActivity(Uint8List chunk) {
     final sampleCount = chunk.length ~/ 2;
     if (sampleCount == 0 || _vadStopping) return;
-    final rms = frameRms(chunk);
+    final rms = ReferenceAnchoredEchoGate.rmsOfPcm16(chunk);
     if (_energyController.hasListener) _energyController.add(rms);
     final duration = (sampleCount * 1000 / _sampleRate)
         .round()
@@ -740,27 +869,58 @@ class SherpaSpeechService extends ChangeNotifier {
     // plain MIC source would deliver it. A fixed 0.012 floor sat above normal
     // speech here, which meant the VAD never armed and a call could not start by
     // voice at all. The floor stays above room tone but no longer above speech.
-    final threshold = math.max(0.006, _noiseFloor * 2.8);
-    if (!_speechDetected && rms < threshold) {
+    final threshold = math.max(_continuous ? 0.004 : 0.006, _noiseFloor * 2.8);
+    final playback = MossTtsService.instance;
+    final duringPlayback =
+        playback.speaking || playback.playbackText.inEchoTail;
+    final frame = _captureGate.evaluate(
+      observedRms: rms,
+      referenceAmplitude: playback.playbackRms,
+      playbackActive: duringPlayback,
+    );
+    if (!duringPlayback && !_speechDetected && rms < threshold) {
       _noiseFloor = (_noiseFloor * 0.96 + rms * 0.04)
           .clamp(0.001, 0.02)
           .toDouble();
     }
-    if (rms >= threshold) {
+    if (rms >= threshold &&
+        (!duringPlayback ||
+            frame.observedRms > frame.threshold && echoCancellationVerified)) {
+      final now = DateTime.now();
+      if (_firstVoice == null) {
+        _firstVoiceByte = _recordedAudio!.length - chunk.length;
+      }
+      _lastVoiceByte = _recordedAudio!.length;
+      _firstVoice ??= now.subtract(Duration(milliseconds: duration));
+      _lastVoice = now;
       _voicedMilliseconds += duration;
       _silenceMilliseconds = 0;
-      if (_voicedMilliseconds >= 120) _speechDetected = true;
+      if (_voicedMilliseconds >=
+          (duringPlayback ? _captureGate.holdMilliseconds : 120)) {
+        if (!_speechDetected && _continuous && !_runtimeLoaded) {
+          _warmRecognizer(_captureRevision).ignore();
+        }
+        _speechDetected = true;
+      }
       return;
     }
     if (!_speechDetected) {
+      if (duringPlayback && frame.voicedMilliseconds > 0) return;
+      // Keep the beginning of a quiet syllable across a brief dip. Reset
+      // at real silence so isolated taps cannot form a speech segment.
+      _silenceMilliseconds += duration;
+      if (!duringPlayback &&
+          _firstVoice != null &&
+          rms > _noiseFloor * 2 &&
+          _silenceMilliseconds <= 40) {
+        return;
+      }
+      _firstVoice = null;
       _voicedMilliseconds = 0;
       return;
     }
     _silenceMilliseconds += duration;
-    if (_silenceMilliseconds >= 850) {
-      _vadStopping = true;
-      _stopListeningInBackground();
-    }
+    if (_silenceMilliseconds >= 850) _finishSegment();
   }
 
   void _stopListeningInBackground() {
@@ -773,23 +933,45 @@ class SherpaSpeechService extends ChangeNotifier {
     );
   }
 
+  Future<void> discardCapture() async {
+    _retryWithRecorder = false;
+    await _discardCapture();
+  }
+
+  Future<void> _discardCapture() async {
+    ++_captureRevision;
+    _recordedAudio = null;
+    _segments.clear();
+    lastRecognition = null;
+    await stopListening();
+  }
+
   Future<String?> stopListening() {
     final activeStop = _stopOperation;
     if (activeStop != null) return activeStop;
     if (!listening) return Future.value(null);
+    if (_continuous) {
+      ++_captureRevision;
+      _segments.clear();
+    }
     listening = false;
     _vadStopping = true;
     _recordingTimeout?.cancel();
     _recordingTimeout = null;
+    _frameWatchdog?.cancel();
+    _frameWatchdog = null;
+    _frameClock.stop();
     notifyListeners();
     final operation = _stopListeningOnce(_startOperation);
     _stopOperation = operation;
     return operation.whenComplete(() {
       if (identical(_stopOperation, operation)) _stopOperation = null;
+      _scheduleRuntimeRelease();
     });
   }
 
   Future<String?> _stopListeningOnce(Future<void>? pendingStart) async {
+    final revision = _captureRevision;
     if (pendingStart != null) {
       try {
         await pendingStart;
@@ -805,39 +987,60 @@ class SherpaSpeechService extends ChangeNotifier {
     } finally {
       final capture = _capture;
       _capture = null;
-      unawaited(capture?.dispose() ?? Future<void>.value());
       await _recordingSubscription?.cancel();
       _recordingSubscription = null;
-      _vadStopping = false;
+      await capture?.dispose();
     }
-    final recordedBytes = _recordedAudio?.takeBytes() ?? Uint8List(0);
+    final segment = _continuous ? null : _takeSegment();
     _recordedAudio = null;
+    _firstVoice = null;
+    _segments.clear();
+    _continuous = false;
     if (recorderError != null) {
       _setLastError('sensevoice_recording_failed', recorderError.toString());
       notifyListeners();
       throw StateError(AppStrings.current.micStopFailed('$recorderError'));
     }
-    if (recordedBytes.isEmpty || !_speechDetected) {
+    if (segment == null || revision != _captureRevision) {
       notifyListeners();
       return null;
     }
-    // The capture path already stops at `_maxPcmBytes`; cutting again here
-    // silently discarded the end of a long sentence.
-    final bytes = recordedBytes;
+    return _recognizeSegment(segment, revision);
+  }
+
+  _SpeechSegment? _takeSegment() {
+    final bytes = _recordedAudio?.takeBytes();
+    if (bytes == null || bytes.isEmpty || !_speechDetected) return null;
+    return (
+      pcm: Uint8List.sublistView(
+        bytes,
+        math.max(0, _firstVoiceByte - _paddingBytes),
+        math.min(bytes.length, _lastVoiceByte + _paddingBytes),
+      ),
+      voicedMilliseconds: _voicedMilliseconds,
+      start: _firstVoice,
+      end: _lastVoice,
+    );
+  }
+
+  Future<String?> _recognizeSegment(
+    _SpeechSegment segment,
+    int revision,
+  ) async {
+    _recognizingRevision = revision;
     recognizing = true;
     notifyListeners();
     try {
       final directory = await _asrDirectory();
-      if (!_runtimeLoaded) {
-        await _runtimeChannel.invokeMethod<void>('load', {
-          'modelRoot': directory.path,
-        });
-        _runtimeLoaded = true;
-      }
+      if (revision != _captureRevision) return null;
+      // Android loads the model and decodes on the same executor. If speech
+      // already queued a warm-up, recognition follows it on that executor.
+      _runtimeLoaded = true;
       final value = await _runtimeChannel.invokeMapMethod<dynamic, dynamic>(
         'recognize',
-        {'modelRoot': directory.path, 'pcm16le': bytes},
+        {'modelRoot': directory.path, 'pcm16le': segment.pcm},
       );
+      if (revision != _captureRevision) return null;
       if (value == null) {
         throw StateError(AppStrings.current.senseVoiceNoResult);
       }
@@ -849,25 +1052,62 @@ class SherpaSpeechService extends ChangeNotifier {
       lastWindowCount = (value['windows'] as num?)?.toInt() ?? 0;
       hardwareAccelerationVerified = lastWindowCount > 0;
       lastAudioSeconds = (value['audioSeconds'] as num?)?.toDouble() ?? 0;
-      lastRecognition = recognition;
-      _recognitionDetailsController.add(recognition);
       if (!hardwareAccelerationVerified ||
           lastAudioSeconds <= 0 ||
-          recognition.text.isEmpty) {
+          !recognition.supportedByVoice(segment.voicedMilliseconds) ||
+          MossTtsService.instance.playbackText.isSelfEcho(
+            recognition.text,
+            captureStart: segment.start,
+            captureEnd: segment.end,
+          )) {
         return null;
       }
+      lastRecognition = recognition;
+      _recognitionDetailsController.add(recognition);
       _recognitionController.add(recognition.text);
       return recognition.text;
     } catch (error) {
-      hardwareAccelerationVerified = false;
-      _setLastError('sensevoice_recognition_failed', error.toString());
+      if (revision == _captureRevision) {
+        hardwareAccelerationVerified = false;
+        _setLastError('sensevoice_recognition_failed', error.toString());
+      }
       rethrow;
     } finally {
       // The recognizer stays loaded: releasing it here made every turn pay for a
       // full model + QNN context reload, which is what broke consecutive turns.
       recognizing = false;
+      _recognizingRevision = null;
       notifyListeners();
+      _scheduleRuntimeRelease();
     }
+  }
+
+  Future<void> _warmRecognizer(int revision) async {
+    final directory = await _asrDirectory();
+    if (revision != _captureRevision || _runtimeLoaded || !listening) return;
+    _runtimeLoaded = true;
+    await _runtimeChannel.invokeMethod<void>('load', {
+      'modelRoot': directory.path,
+    });
+  }
+
+  void _scheduleRuntimeRelease() {
+    if (!_runtimeLoaded || listening || recognizing) return;
+    _runtimeReleaseTimer?.cancel();
+    _runtimeReleaseTimer = Timer(const Duration(seconds: 30), () {
+      unawaited(trimIdleRuntime());
+    });
+  }
+
+  Future<void> trimIdleRuntime() async {
+    if (listening ||
+        recognizing ||
+        _startOperation != null ||
+        _stopOperation != null) {
+      return;
+    }
+    _runtimeReleaseTimer?.cancel();
+    await _releaseRuntime();
   }
 
   Future<void> _releaseRuntime() async {
@@ -881,6 +1121,8 @@ class SherpaSpeechService extends ChangeNotifier {
   @override
   void dispose() {
     _recordingTimeout?.cancel();
+    _frameWatchdog?.cancel();
+    _runtimeReleaseTimer?.cancel();
     unawaited(_capture?.dispose() ?? Future<void>.value());
     _capture = null;
     _recordingSubscription?.cancel();
@@ -888,7 +1130,8 @@ class SherpaSpeechService extends ChangeNotifier {
     _recognitionController.close();
     _recognitionDetailsController.close();
     _energyController.close();
-    _permissionRecorder.dispose();
+    _captureErrors.close();
+    _permissionRecorder?.dispose();
     super.dispose();
   }
 }

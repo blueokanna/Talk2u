@@ -38,6 +38,7 @@
 #include <cctype>
 #include <climits>
 #include <cmath>
+#include <random>
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
@@ -433,6 +434,16 @@ class NativeModel final : public CubismUserModel {
 public:
     explicit NativeModel(ModelSource source) : source_(std::move(source)) {
         LoadContent();
+        for (int d = 0; d < _model->GetDrawableCount(); ++d) {
+            if (_model->GetDrawableOpacity(d) < 0.01F || !_model->GetDrawableDynamicFlagIsVisible(d)) continue;
+            const auto* vertices = _model->GetDrawableVertexPositions(d);
+            for (int i = 0; i < _model->GetDrawableVertexCount(d); ++i) {
+                artLeft_ = std::min(artLeft_, vertices[i].X);
+                artRight_ = std::max(artRight_, vertices[i].X);
+                artBottom_ = std::min(artBottom_, vertices[i].Y);
+                artTop_ = std::max(artTop_, vertices[i].Y);
+            }
+        }
     }
 
     ~NativeModel() override {
@@ -468,7 +479,7 @@ public:
             jstring name = Utf8ToJString(env, path);
             const jlong bytes = env->CallLongMethod(loader, upload, name,
                 static_cast<jboolean>(source_.IsAsset()), maximumTextureSize,
-                static_cast<jint>(std::min(width, height)));
+                static_cast<jint>(std::max(width, height)));
             env->DeleteLocalRef(name);
             if (env->ExceptionCheck()) throw std::runtime_error("Live2D texture decode failed: " + path);
             glGenerateMipmap(GL_TEXTURE_2D);
@@ -498,29 +509,36 @@ public:
     void Resize(csmUint32 width, csmUint32 height) {
         SetRenderTargetSize(width, height);
         const float displayRatio = static_cast<float>(height) / width;
-        auto& framing = setting_->GetJsonPointer()->GetRoot()["Talk2uPortraitScale"];
-        const float portraitScale = displayRatio > 1.4F && framing.IsFloat()
-            ? std::clamp(framing.ToFloat(), 1.0F, 1.5F) : 1.0F;
         projection_.LoadIdentity();
-        if (_model->GetCanvasHeight() / _model->GetCanvasWidth() < displayRatio) {
-            _modelMatrix->SetWidth(2.0F * portraitScale);
-            projection_.Scale(1.0F, 1.0F / displayRatio);
+        if (artRight_ > artLeft_ && artTop_ > artBottom_) {
+            // Fit the art around the character's authored head axis. Accessories
+            // affect scale but cannot displace the face from the stage center.
+            const float centerX = std::isfinite(headCenterX_)
+                ? std::clamp(headCenterX_, artLeft_, artRight_) : (artLeft_ + artRight_) * 0.5F;
+            const float halfWidth = std::max(centerX - artLeft_, artRight_ - centerX);
+            const float sx = 0.95F * std::min(1.0F / halfWidth, 2.0F * displayRatio / (artTop_ - artBottom_));
+            const float sy = sx / displayRatio;
+            projection_.Scale(sx, sy);
+            projection_.Translate(-centerX * sx, -0.5F * (artTop_ + artBottom_) * sy);
         } else {
-            _modelMatrix->SetHeight(2.0F * portraitScale);
-            projection_.Scale(displayRatio, 1.0F);
+            _modelMatrix->SetWidth(2.0F * std::min(1.0F, displayRatio * _model->GetCanvasWidth() / _model->GetCanvasHeight()));
+            projection_.Scale(1.0F, 1.0F / displayRatio);
+            projection_.MultiplyByMatrix(_modelMatrix);
         }
-        projection_.MultiplyByMatrix(_modelMatrix);
         GetRenderer<CubismRenderer_OpenGLES2>()->SetMvpMatrix(&projection_);
     }
 
     void Update(csmFloat32 deltaTime) {
         motionOwnsBlink_ = false;
         const float mouthTarget = speaking_ ? mouth_ : 0.0F;
-        jaw_ += (mouthTarget - jaw_) * (1.0F - std::exp(-deltaTime * (mouthTarget > jaw_ ? 32.0F : 18.0F)));
-        speechWeight_ += ((speaking_ ? 1.0F : 0.0F) - speechWeight_) * (1.0F - std::exp(-deltaTime * 14.0F));
+        const float jawSpeed = mouthTarget > jaw_ ? 62.0F : 48.0F;
+        jaw_ += (mouthTarget - jaw_) * (1.0F - std::exp(-deltaTime * jawSpeed));
+        const float blendSpeed = speaking_ ? 48.0F : 15.0F;
+        speechWeight_ += ((speaking_ ? 1.0F : 0.0F) - speechWeight_) * (1.0F - std::exp(-deltaTime * blendSpeed));
         _model->LoadParameters();
         if (!reducedMotion_) {
             idleTime_ += deltaTime;
+            speechEnergy_ += (mouthTarget - speechEnergy_) * (1.0F - std::exp(-deltaTime * 5.5F));
             if (_motionManager->IsFinished()) StartMotion("Idle", 0, kPriorityIdle);
             motionOwnsBlink_ = _motionManager->UpdateMotion(_model, deltaTime) && !naturalBlink_;
             _model->SaveParameters();
@@ -531,26 +549,19 @@ public:
                     _model->MultiplyParameterValue(index, headMotionScale_);
                 }
             }
-            ApplyProceduralMotion();
-            if (naturalBlink_) {
-                // Author blink timing in seconds, independent of the display refresh rate.
-                const float t = idleTime_ - nextBlink_;
-                float openness = 1.0F;
-                if (t >= 0 && t < 0.14F) openness = 1.0F - t / 0.14F;
-                else if (t >= 0.14F && t < 0.20F) openness = 0;
-                else if (t >= 0.20F && t < 0.43F) openness = (t - 0.20F) / 0.23F;
-                else if (t >= 0.43F) nextBlink_ = idleTime_ + 4.6F + 1.3F * std::sin(idleTime_);
-                for (csmUint32 i = 0; i < eyeBlinkIds_.GetSize(); ++i) {
-                    _model->SetParameterValue(eyeBlinkIds_[i], openness);
-                }
-            }
-            _updateScheduler.OnLateUpdate(_model, deltaTime);
+            ApplyProceduralMotion(deltaTime);
             ApplyGaze(deltaTime);
-            if (expressionRemaining_ > 0 && (expressionRemaining_ -= deltaTime) <= 0) ResetExpression();
-        } else if (naturalBlink_) {
+        }
+        if (naturalBlink_) {
+            // This mode replaces authored eyelid curves while retaining expression weights.
             for (csmUint32 i = 0; i < eyeBlinkIds_.GetSize(); ++i) {
                 _model->SetParameterValue(eyeBlinkIds_[i], 1.0F);
             }
+        }
+        if (!reducedMotion_) {
+            _updateScheduler.OnLateUpdate(_model, deltaTime);
+            if (naturalBlink_) ApplyBlink();
+            if (expressionRemaining_ > 0 && (expressionRemaining_ -= deltaTime) <= 0) ResetExpression();
         }
         const float weight = reducedMotion_ ? (speaking_ ? 1.0F : 0.0F) : speechWeight_;
         if (weight > 0.001F) {
@@ -662,6 +673,13 @@ public:
         return output.str();
     }
 
+    void SetAttention(int phase) {
+        if (attentionPhase_ == phase) return;
+        attentionPhase_ = phase;
+        attentionSince_ = idleTime_;
+        nextGlance_ = idleTime_;
+    }
+
     std::string NaturalCapabilities() const {
         std::ostringstream output;
         output << std::boolalpha << "{\"eyeBlink\":" << (_eyeBlink != nullptr)
@@ -747,6 +765,12 @@ private:
             }
             const int count = _model->GetDrawableVertexCount(drawable);
             if (count <= 0) continue;
+            if (mesh.name == "head" && !std::isfinite(headCenterX_)) {
+                const auto* points = _model->GetDrawableVertexPositions(drawable);
+                const auto bounds = std::minmax_element(points, points + count,
+                    [](const auto& a, const auto& b) { return a.X < b.X; });
+                headCenterX_ = (bounds.first->X + bounds.second->X) * 0.5F;
+            }
             if (!mesh.regions.empty()) {
                 const auto* points = _model->GetDrawableVertexPositions(drawable);
                 auto low = points[0], high = points[0];
@@ -856,8 +880,18 @@ private:
         }
         for (csmInt32 index = 0; index < setting_->GetLipSyncParameterCount(); ++index) {
             const auto id = setting_->GetLipSyncParameterId(index);
+            const auto parameter = _model->GetParameterIndex(id);
+            if (parameter >= _model->GetParameterCount()) continue;
             lipSyncIds_.PushBack(id);
-            lipSyncIndices_.push_back(_model->GetParameterIndex(id));
+            lipSyncIndices_.push_back(parameter);
+        }
+        if (lipSyncIndices_.empty()) {
+            const auto id = ids->GetId(Csm::DefaultParameterId::ParamMouthOpenY);
+            const auto parameter = ParameterIndex(Csm::DefaultParameterId::ParamMouthOpenY);
+            if (parameter >= 0) {
+                lipSyncIds_.PushBack(id);
+                lipSyncIndices_.push_back(parameter);
+            }
         }
 
         csmMap<csmString, csmFloat32> layout;
@@ -901,9 +935,9 @@ private:
     }
 
     csmInt32 ParameterIndex(const csmChar* id) const {
-        if (_model == nullptr) return -1;
-        return _model->GetParameterIndex(
+        const auto index = _model->GetParameterIndex(
             CubismFramework::GetIdManager()->GetId(id));
+        return index < _model->GetParameterCount() ? index : -1;
     }
 
     void AddParameter(csmInt32 index, csmFloat32 value) const {
@@ -912,24 +946,53 @@ private:
         }
     }
 
-    /**
-     * Model-agnostic secondary motion. Cubism's own breath and blink keep the
-     * avatar alive, but without gaze drift and speech-driven body sway the
-     * character reads as a static image with a moving mouth. These offsets use
-     * only standard parameter IDs and are skipped when a model does not expose
-     * them, so imported models are never forced into a wrong rig.
-     */
-    void ApplyProceduralMotion() const {
+    float MotionVariation() {
+        return std::generate_canonical<float, 16>(motionRandom_);
+    }
+
+    void ApplyProceduralMotion(float deltaTime) {
         const csmFloat32 t = idleTime_;
-        AddParameter(angleXIndex_, std::sin(t * 0.19F + 1.1F) * 1.4F);
-        AddParameter(angleYIndex_, std::sin(t * 0.23F + 0.4F) * 0.8F);
-        AddParameter(angleZIndex_, std::sin(t * 0.37F) * 0.9F);
-        AddParameter(eyeBallXIndex_, std::sin(t * 0.17F + 2.1F) * 0.18F);
-        AddParameter(eyeBallYIndex_, std::sin(t * 0.21F + 0.7F) * 0.12F);
-        if (speechWeight_ > 0.001F) {
-            AddParameter(bodyAngleXIndex_, (jaw_ - 0.35F) * 0.9F * speechWeight_);
-            AddParameter(bodyAngleZIndex_, (jaw_ - 0.35F) * 0.5F * speechWeight_);
-            AddParameter(angleYIndex_, jaw_ * 0.8F * speechWeight_);
+        const bool listening = attentionPhase_ == 1 && !speaking_;
+        const bool thinking = attentionPhase_ == 2 && !speaking_;
+        if (t >= nextGlance_) {
+            const float spread = thinking ? 0.26F : listening ? 0.08F : 0.14F;
+            glanceTargetX_ = (2.0F * MotionVariation() - 1.0F) * spread;
+            glanceTargetY_ = (MotionVariation() - 0.5F) * spread;
+            if (thinking) glanceTargetY_ += 0.10F;
+            nextGlance_ = t + 1.3F + 2.4F * MotionVariation();
+        }
+        const float eyes = 1.0F - std::exp(-deltaTime * 20.0F);
+        const float posture = 1.0F - std::exp(-deltaTime * 3.5F);
+        glanceX_ += (glanceTargetX_ - glanceX_) * eyes;
+        glanceY_ += (glanceTargetY_ - glanceY_) * eyes;
+        headDrift_ += (glanceX_ - headDrift_) * posture;
+        const float listeningAge = std::clamp((t - attentionSince_ - 0.16F) / 0.68F, 0.0F, 1.0F);
+        const float nodTarget = listening ? 4.0F * listeningAge * (1.0F - listeningAge) : 0.0F;
+        nod_ += (nodTarget - nod_) * (1.0F - std::exp(-deltaTime * 16.0F));
+        const float tilt = listening ? -1.9F : thinking ? 2.6F : 0.0F;
+        poseTilt_ += (tilt - poseTilt_) * posture;
+        const float weight = activeMotionGroup_ == "Dance" && !_motionManager->IsFinished() ? 0.0F : 1.0F;
+        AddParameter(eyeBallXIndex_, glanceX_ * weight);
+        AddParameter(eyeBallYIndex_, glanceY_ * weight);
+        AddParameter(angleXIndex_, headDrift_ * 9.0F * weight);
+        AddParameter(angleYIndex_, (glanceY_ * 3.0F - nod_ * 3.0F + speechEnergy_ * 1.2F) * weight);
+        AddParameter(angleZIndex_, (poseTilt_ + headDrift_ * 4.0F) * weight);
+        AddParameter(bodyAngleXIndex_, (headDrift_ * 3.0F + speechEnergy_ * 1.1F) * weight);
+        AddParameter(bodyAngleZIndex_, (poseTilt_ * 0.25F + speechEnergy_ * 0.5F) * weight);
+    }
+
+    void ApplyBlink() {
+        const float t = idleTime_ - nextBlink_;
+        if (t < 0) return;
+        const auto ease = [](float x) { return x * x * (3.0F - 2.0F * x); };
+        float openness = 0.0F;
+        if (t < 0.095F) openness = 1.0F - ease(t / 0.095F);
+        else if (t >= 0.295F) {
+            nextBlink_ = idleTime_ + 2.3F + 4.0F * MotionVariation();
+            return;
+        } else if (t >= 0.135F) openness = ease((t - 0.135F) / 0.16F);
+        for (csmUint32 i = 0; i < eyeBlinkIds_.GetSize(); ++i) {
+            _model->MultiplyParameterValue(eyeBlinkIds_[i], openness);
         }
     }
 
@@ -942,14 +1005,20 @@ private:
         headY_ += (gazeY_ - headY_) * head;
         attention_ += ((tracking_ ? 1.0F : 0.0F) - attention_) * (tracking_ ? eyes : head);
         if (attention_ < 0.001F) return;
-        _model->SetParameterValue(eyeBallXIndex_, gazeX_ * 0.85F, attention_);
-        _model->SetParameterValue(eyeBallYIndex_, -gazeY_ * 0.75F, attention_);
-        _model->SetParameterValue(angleXIndex_, headX_ * 18.0F, attention_ * 0.72F);
-        _model->SetParameterValue(angleYIndex_, -headY_ * 12.0F, attention_ * 0.65F);
+        if (eyeBallXIndex_ >= 0) _model->SetParameterValue(eyeBallXIndex_, gazeX_ * 0.75F, attention_);
+        if (eyeBallYIndex_ >= 0) _model->SetParameterValue(eyeBallYIndex_, -gazeY_ * 0.65F, attention_);
+        if (angleXIndex_ >= 0) _model->SetParameterValue(angleXIndex_, headX_ * 14.0F, attention_ * 0.70F);
+        if (angleYIndex_ >= 0) _model->SetParameterValue(angleYIndex_, -headY_ * 10.0F, attention_ * 0.62F);
     }
 
     bool reducedMotion_ = false;
     bool tracking_ = false;
+    int attentionPhase_ = 0;
+    float attentionSince_ = 0.0F, nextGlance_ = 0.0F;
+    float glanceTargetX_ = 0.0F, glanceTargetY_ = 0.0F;
+    float glanceX_ = 0.0F, glanceY_ = 0.0F, headDrift_ = 0.0F, poseTilt_ = 0.0F;
+    float nod_ = 0.0F;
+    std::minstd_rand motionRandom_{std::random_device{}()};
     float attention_ = 0, expressionRemaining_ = 0;
     CubismMatrix44 projection_;
     float gazeX_ = 0.0F, gazeY_ = 0.0F;
@@ -961,12 +1030,15 @@ private:
     std::unordered_map<std::string, ACubismMotion*> expressions_;
     int64_t textureBaseBytes_ = 0;
     std::vector<HitMesh> hitMeshes_;
+    float artLeft_ = std::numeric_limits<float>::max(), artRight_ = -artLeft_;
+    float artBottom_ = std::numeric_limits<float>::max(), artTop_ = -artBottom_;
+    float headCenterX_ = std::numeric_limits<float>::quiet_NaN();
     csmVector<CubismIdHandle> eyeBlinkIds_;
     csmVector<CubismIdHandle> lipSyncIds_;
     std::vector<GLuint> textures_;
     std::vector<csmInt32> lipSyncIndices_;
     csmFloat32 mouth_ = 0.0F;
-    float jaw_ = 0.0F, speechWeight_ = 0.0F, lastMotionStart_ = 0.0F;
+    float jaw_ = 0.0F, speechWeight_ = 0.0F, speechEnergy_ = 0.0F, lastMotionStart_ = 0.0F;
     ACubismMotion* activeExpression_ = nullptr;
     ACubismMotion* neutralExpression_ = nullptr;
     int activeMotionIndex_ = -1;
@@ -1079,9 +1151,9 @@ public:
         if (!interop_.ready()) throw std::runtime_error("Vulkan presentation surface is unavailable");
         const csmUint32 nextWidth = std::max<csmUint32>(1U, width);
         const csmUint32 nextHeight = std::max<csmUint32>(1U, height);
+        if (ready_ && width_ == nextWidth && height_ == nextHeight) return;
         if (nextWidth != width_ || nextHeight != height_) {
             interop_.MakeCurrent();
-            if (ReleaseGraphics()) ReleaseGlobalGraphics();
             interop_.Resize(nextWidth, nextHeight);
         }
         width_ = nextWidth;
@@ -1103,9 +1175,11 @@ public:
         glClear(GL_COLOR_BUFFER_BIT);
     }
 
-    bool DrawFrame() {
-        if (!active_ || !ready_ || !model_) return false;
-        interop_.BeginFrame();
+    enum class FrameResult : jint { Deferred = -1, Idle = 0, FirstPresented = 1 };
+
+    FrameResult DrawFrame() {
+        if (!active_ || !ready_ || !model_) return FrameResult::Idle;
+        if (!interop_.BeginFrame()) return FrameResult::Deferred;
         while (glGetError() != GL_NO_ERROR) {}
         PollGpuTimers();
         BeginGpuTimer();
@@ -1146,12 +1220,10 @@ public:
         offscreenManager->ReleaseStaleRenderTextures();
         captureError("offscreen release");
         EndGpuTimer();
-        // Always submit the frame after BeginFrame() resets the fence. Returning
-        // early here would leave it unsignaled and deadlock the next frame.
-        interop_.EndFrame();
+        const bool presented = interop_.EndFrame();
         if (frameError != GL_NO_ERROR) {
             ++consecutiveGlErrors_;
-            if (consecutiveGlErrors_ < 3U) return false;
+            if (consecutiveGlErrors_ < 3U) return FrameResult::Deferred;
             std::ostringstream message;
             message << "Cubism OpenGL ES frame failed at " << errorStage
                     << ": 0x" << std::hex << frameError;
@@ -1160,8 +1232,9 @@ public:
             throw std::runtime_error(message.str());
         }
         consecutiveGlErrors_ = 0;
+        if (!presented) return FrameResult::Deferred;
         ++frameCount_;
-        return frameCount_ == 1U;
+        return frameCount_ == 1U ? FrameResult::FirstPresented : FrameResult::Idle;
     }
 
     void SetRenderPolicy(bool active, bool reducedMotion) {
@@ -1180,6 +1253,10 @@ public:
 
     void SetGaze(float x, float y, bool tracking) {
         if (model_) model_->SetGaze(x, y, tracking);
+    }
+
+    void SetAttention(int phase) {
+        if (model_) model_->SetAttention(phase);
     }
 
     void SetMouth(float value) {
@@ -1211,21 +1288,23 @@ public:
         const uint32_t major = (core & 0xff000000U) >> 24U;
         const uint32_t minor = (core & 0x00ff0000U) >> 16U;
         const uint32_t patch = core & 0x0000ffffU;
+        const bool vulkan = interop_.usesVulkan();
+        const char* backend = vulkan ? "Cubism OpenGL ES -> AHardwareBuffer -> Vulkan" : "Cubism OpenGL ES -> EGL window";
         std::ostringstream output;
         output << "{\"type\":\"ready\",\"modelVersion\":3,"
                << "\"frameworkVersion\":\"Cubism SDK for Native 5 R.5\","
                << "\"coreVersion\":{\"major\":" << major
                << ",\"minor\":" << minor << ",\"patch\":" << patch << "},"
-               << "\"renderer\":{\"api\":\"OpenGL ES + Vulkan\","
-               << "\"backend\":\"Cubism OpenGL ES -> AHardwareBuffer -> Vulkan\"," 
+               << "\"renderer\":{\"api\":\"" << (vulkan ? "OpenGL ES + Vulkan" : "OpenGL ES") << "\","
+               << "\"backend\":\"" << backend << "\","
                << "\"renderer\":\"" << JsonEscape(glRenderer_.c_str()) << "\","
                << "\"vendor\":\"" << JsonEscape(glVendor_.c_str()) << "\","
                << "\"version\":\"" << JsonEscape(glVersion_.c_str()) << "\","
                << "\"gpuTiming\":" << GpuTimingDiagnostics() << ','
                << "\"platform\":{\"vulkanInterop\":" << interop_.Diagnostics() << "}},"
                << "\"rendererPolicy\":{\"actualBackend\":"
-               << "\"Cubism OpenGL ES -> AHardwareBuffer -> Vulkan\"," 
-               << "\"hardwareRequired\":true,\"presentationBackend\":\"Vulkan swapchain\"},"
+               << '"' << backend << "\","
+               << "\"hardwareRequired\":true,\"presentationBackend\":\"" << (vulkan ? "Vulkan swapchain" : "EGL window") << "\"},"
                << "\"frameCount\":" << frameCount_ << ','
                << "\"frameIntervals\":" << FrameIntervalDiagnostics() << ','
                << "\"performance\":" << (model_ ? model_->PerformanceState() : "{}") << ','
@@ -1531,16 +1610,16 @@ Java_com_blue_talk2u_Live2dNativeBridge_nativeSurfaceChanged(
     });
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
+extern "C" JNIEXPORT jint JNICALL
 Java_com_blue_talk2u_Live2dNativeBridge_nativeDrawFrame(
     JNIEnv* environment,
     jobject,
     jlong handle) {
-    jboolean firstFrame = JNI_FALSE;
+    jint result = 0;
     Invoke(environment, [&] {
-        firstFrame = FindSession(handle).DrawFrame() ? JNI_TRUE : JNI_FALSE;
+        result = static_cast<jint>(FindSession(handle).DrawFrame());
     });
-    return firstFrame;
+    return result;
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1555,6 +1634,12 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_blue_talk2u_Live2dNativeBridge_nativeSetGaze(
     JNIEnv* environment, jobject, jlong handle, jfloat x, jfloat y, jboolean tracking) {
     Invoke(environment, [&] { FindSession(handle).SetGaze(x, y, tracking == JNI_TRUE); });
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_blue_talk2u_Live2dNativeBridge_nativeSetAttention(
+    JNIEnv* environment, jobject, jlong handle, jint phase) {
+    Invoke(environment, [&] { FindSession(handle).SetAttention(phase); });
 }
 
 extern "C" JNIEXPORT jstring JNICALL

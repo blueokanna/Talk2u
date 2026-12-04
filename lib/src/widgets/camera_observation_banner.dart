@@ -11,33 +11,40 @@ class CameraObservationBanner extends StatelessWidget {
   const CameraObservationBanner({
     super.key,
     required this.state,
+    this.listeningLabel,
     required this.onClose,
   });
 
   final CameraObservationState state;
+  final String? listeningLabel;
   final VoidCallback onClose;
+
+  static String? statusLabel(
+    AppLocalizations strings,
+    CameraObservationState state,
+  ) => switch (state.status) {
+    'starting' || 'requestingPermission' => strings.cameraObservationStarting,
+    'observing' =>
+      state.faceDetected
+          ? strings.cameraObservationDetected
+          : strings.cameraObservationSearching,
+    'permissionDenied' => strings.cameraObservationDenied,
+    'unsupported' when state.reason == 'ferplus_missing' => strings.ferHint,
+    'unsupported' => strings.cameraObservationUnsupported,
+    'error' when state.reason == 'ferplus_unavailable' =>
+      strings.ferUnavailable,
+    'error' => strings.cameraObservationFailed,
+    'stopped'
+        when state.reason == 'background' ||
+            state.reason == 'permission_granted_tap_to_start' =>
+      strings.cameraObservationRestart,
+    _ => null,
+  };
 
   @override
   Widget build(BuildContext context) {
     final strings = AppLocalizations.of(context);
-    final label = switch (state.status) {
-      'starting' || 'requestingPermission' => strings.cameraObservationStarting,
-      'observing' =>
-        state.faceDetected
-            ? strings.cameraObservationDetected
-            : strings.cameraObservationSearching,
-      'permissionDenied' => strings.cameraObservationDenied,
-      'unsupported' when state.reason == 'ferplus_missing' => strings.ferHint,
-      'unsupported' => strings.cameraObservationUnsupported,
-      'error' when state.reason == 'ferplus_unavailable' =>
-        strings.ferUnavailable,
-      'error' => strings.cameraObservationFailed,
-      'stopped'
-          when state.reason == 'background' ||
-              state.reason == 'permission_granted_tap_to_start' =>
-        strings.cameraObservationRestart,
-      _ => null,
-    };
+    final label = statusLabel(strings, state);
     if (label == null) return const SizedBox.shrink();
     final theme = Theme.of(context);
     return Padding(
@@ -57,7 +64,7 @@ class CameraObservationBanner extends StatelessWidget {
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                label,
+                listeningLabel ?? label,
                 maxLines: 3,
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodySmall?.copyWith(
@@ -66,7 +73,9 @@ class CameraObservationBanner extends StatelessWidget {
               ),
             ),
             IconButton(
-              tooltip: strings.cameraObservationClose,
+              tooltip: state.isObserving || state.isStarting
+                  ? strings.cameraObservationStop
+                  : strings.cameraObservationClose,
               onPressed: onClose,
               icon: const Icon(Icons.close, size: 18),
               color: theme.colorScheme.onSecondaryContainer,

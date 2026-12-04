@@ -68,13 +68,10 @@ pub extern "system" fn Java_com_blue_talk2u_OnDeviceAiNative_deliverContact<'loc
                 );
             }
             chat_api::init_app(path);
+            let persona = persona.to_string();
             let prompt = chat_api::companion_prompt(
                 Some(id.clone()),
-                history
-                    .iter()
-                    .find(|m| m.role == MessageRole::System)
-                    .map(|m| m.content.clone())
-                    .unwrap_or_else(|| persona.to_string()),
+                persona,
                 occasion.to_string(),
                 language.to_string(),
             );
@@ -83,13 +80,20 @@ pub extern "system" fn Java_com_blue_talk2u_OnDeviceAiNative_deliverContact<'loc
                 .enable_all()
                 .build()
             {
-                let result =
-                    runtime.block_on(chat_api::draft_companion_line(prompt, String::new()));
+                let result = runtime.block_on(async {
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(4),
+                        chat_api::draft_companion_line(prompt, String::new()),
+                    )
+                    .await
+                });
                 runtime.shutdown_background();
-                if let Ok(draft) = result
+                if let Ok(Ok(draft)) = result
                     && !draft.is_empty()
-                    && draft.chars().count() <= 280
-                    && !draft.contains("<think>")
+                    && draft.chars().count() <= 160
+                    && !draft.starts_with(['[', '(', '（', '*', '{', '`'])
+                    && !draft.to_ascii_lowercase().contains("<think")
+                    && !draft.eq_ignore_ascii_case("silence")
                     && !history.iter().rev().take(12).any(|m| m.content == draft)
                 {
                     line = draft;

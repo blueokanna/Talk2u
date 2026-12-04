@@ -84,12 +84,22 @@ void main() {
           find.byType(CameraObservationBanner),
         )
         .any((w) => w.state.isObserving);
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.byTooltip(strings.companionChatOptions));
+    await tester.pump(const Duration(milliseconds: 500));
     await waitFor(observing, 'FER+ running');
     debugPrint(
       'PLK110 camera + FER+ RSS ${ProcessInfo.currentRss ~/ 1048576} MiB',
     );
-    await tester.tap(find.byTooltip(strings.cameraObservationStop).first);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(CameraObservationBanner),
+        matching: find.byTooltip(strings.cameraObservationStop),
+      ),
+    );
     await waitFor(() => !observing(), 'camera stopped');
+    Navigator.of(tester.element(find.byType(CameraObservationBanner))).pop();
+    await tester.pump(const Duration(milliseconds: 500));
     final id = tester
         .widget<AndroidViewSurface>(find.byType(AndroidViewSurface))
         .controller
@@ -130,9 +140,13 @@ void main() {
     await OfflineLlmService.instance.initialize();
     expect(OfflineLlmService.instance.modelReady, isTrue);
     final artist = find.textContaining('· 许巍');
+    await tester.tap(find.byTooltip(strings.companionChatOptions));
+    await tester.pump(const Duration(milliseconds: 500));
     final session = tester
         .widget<ChatExecutionStatus>(find.byType(ChatExecutionStatus))
         .session!;
+    Navigator.of(tester.element(find.byType(ChatExecutionStatus))).pop();
+    await tester.pump(const Duration(milliseconds: 500));
     final speech = OfflineSpeechService.instance;
     await speech.initialize();
     String? track() => artist.evaluate().isEmpty

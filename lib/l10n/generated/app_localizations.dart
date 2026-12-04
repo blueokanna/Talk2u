@@ -98,6 +98,234 @@ abstract class AppLocalizations {
     Locale('zh'),
   ];
 
+  /// No description provided for @photoDayPartial.
+  ///
+  /// In en, this message translates to:
+  /// **'Android has granted access to selected photos only.'**
+  String get photoDayPartial;
+
+  /// No description provided for @photoDayDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow photo access in Android to summarize your pictures.'**
+  String get photoDayDenied;
+
+  /// No description provided for @photoDayUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'I couldn’t read the local photo library.'**
+  String get photoDayUnavailable;
+
+  /// No description provided for @photoDayUnclear.
+  ///
+  /// In en, this message translates to:
+  /// **'I couldn’t confidently identify the subjects.'**
+  String get photoDayUnclear;
+
+  /// No description provided for @photoDaySummary.
+  ///
+  /// In en, this message translates to:
+  /// **'I found {total, plural, =1{one accessible photo} other{{total} accessible photos}} taken on {date}. I analyzed {analyzed} on this phone.'**
+  String photoDaySummary(String date, int total, int analyzed);
+
+  /// No description provided for @photoDayLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'{label} ({count})'**
+  String photoDayLabel(String label, int count);
+
+  /// No description provided for @photoDaySubjects.
+  ///
+  /// In en, this message translates to:
+  /// **'Subjects seen in the photos include {subjects}.'**
+  String photoDaySubjects(String subjects);
+
+  /// No description provided for @lookupTopic.
+  ///
+  /// In en, this message translates to:
+  /// **'What would you like me to look up?'**
+  String get lookupTopic;
+
+  /// No description provided for @lookupOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'The phone is offline, so the search could not run.'**
+  String get lookupOffline;
+
+  /// No description provided for @lookupNoApps.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching launcher app was visible on this phone.'**
+  String get lookupNoApps;
+
+  /// No description provided for @lookupNoPages.
+  ///
+  /// In en, this message translates to:
+  /// **'The search returned no results.'**
+  String get lookupNoPages;
+
+  /// No description provided for @lookupWebFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The search service did not return usable results.'**
+  String get lookupWebFailed;
+
+  /// No description provided for @lookupAppsFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'App information is unavailable on this phone.'**
+  String get lookupAppsFailed;
+
+  /// No description provided for @lookupReadOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'That action is unavailable. I can run queries or export the current conversation with your approval.'**
+  String get lookupReadOnly;
+
+  /// No description provided for @agentClarify.
+  ///
+  /// In en, this message translates to:
+  /// **'Send up to three queries at a time and spell out each action. For example, ‘Search online for Cubism; show my installed apps.’'**
+  String get agentClarify;
+
+  /// No description provided for @agentChecking.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking the request'**
+  String get agentChecking;
+
+  /// No description provided for @agentSearching.
+  ///
+  /// In en, this message translates to:
+  /// **'Searching the web'**
+  String get agentSearching;
+
+  /// No description provided for @agentReadingApps.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking installed apps'**
+  String get agentReadingApps;
+
+  /// No description provided for @agentReadingPhotos.
+  ///
+  /// In en, this message translates to:
+  /// **'Analyzing photos on this phone'**
+  String get agentReadingPhotos;
+
+  /// No description provided for @agentStep.
+  ///
+  /// In en, this message translates to:
+  /// **'{action} · {step} of {total}'**
+  String agentStep(String action, int step, int total);
+
+  /// No description provided for @agentAppMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{One matching app} other{{count} matching apps}} visible on this phone'**
+  String agentAppMatches(int count);
+
+  /// No description provided for @agentWebMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'From the search results'**
+  String get agentWebMatches;
+
+  /// No description provided for @chatLinkFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t open this link.'**
+  String get chatLinkFailed;
+
+  /// No description provided for @agentSearchWeb.
+  ///
+  /// In en, this message translates to:
+  /// **'Search the web'**
+  String get agentSearchWeb;
+
+  /// No description provided for @agentInstalledApps.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed apps'**
+  String get agentInstalledApps;
+
+  /// No description provided for @agentYesterdayPhotos.
+  ///
+  /// In en, this message translates to:
+  /// **'Yesterday\'s photos'**
+  String get agentYesterdayPhotos;
+
+  /// No description provided for @agentSearchPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Search online for {query}'**
+  String agentSearchPrompt(String query);
+
+  /// No description provided for @agentAppsPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Show my installed apps'**
+  String get agentAppsPrompt;
+
+  /// No description provided for @agentPhotosPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'What photos did I take yesterday?'**
+  String get agentPhotosPrompt;
+
+  /// No description provided for @agentSearchTopic.
+  ///
+  /// In en, this message translates to:
+  /// **'Search topic'**
+  String get agentSearchTopic;
+
+  /// No description provided for @agentExportConversation.
+  ///
+  /// In en, this message translates to:
+  /// **'Export conversation'**
+  String get agentExportConversation;
+
+  /// No description provided for @agentExportPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Export this conversation'**
+  String get agentExportPrompt;
+
+  /// No description provided for @agentExportConfirmation.
+  ///
+  /// In en, this message translates to:
+  /// **'Save the messages from this conversation to a plain-text file at a location you choose?'**
+  String get agentExportConfirmation;
+
+  /// No description provided for @agentExportChooseLocation.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose location'**
+  String get agentExportChooseLocation;
+
+  /// No description provided for @agentExportEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'There are no saved messages to export.'**
+  String get agentExportEmpty;
+
+  /// No description provided for @agentExportSaved.
+  ///
+  /// In en, this message translates to:
+  /// **'Conversation exported.'**
+  String get agentExportSaved;
+
+  /// No description provided for @agentExportFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t save the conversation.'**
+  String get agentExportFailed;
+
+  /// No description provided for @agentExportYou.
+  ///
+  /// In en, this message translates to:
+  /// **'You'**
+  String get agentExportYou;
+
   /// No description provided for @connectDesktopRuntime.
   ///
   /// In en, this message translates to:
@@ -241,6 +469,54 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Allow Talk2U notifications in Android settings to receive invitations.'**
   String get contactPermission;
+
+  /// No description provided for @contactBackground.
+  ///
+  /// In en, this message translates to:
+  /// **'Messages can arrive after you close Talk2U. Android may delay delivery.'**
+  String get contactBackground;
+
+  /// No description provided for @contactNext.
+  ///
+  /// In en, this message translates to:
+  /// **'Next scheduled contact: {time}'**
+  String contactNext(String time);
+
+  /// No description provided for @contactOpenNotifications.
+  ///
+  /// In en, this message translates to:
+  /// **'Open notification settings'**
+  String get contactOpenNotifications;
+
+  /// No description provided for @contactExactAlarms.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow more timely delivery'**
+  String get contactExactAlarms;
+
+  /// No description provided for @morningContactNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Leaving you a little good morning. Take your time waking up.'**
+  String get morningContactNote;
+
+  /// No description provided for @morningContactWarm.
+  ///
+  /// In en, this message translates to:
+  /// **'If you\'re up, good morning. I was thinking of you.'**
+  String get morningContactWarm;
+
+  /// No description provided for @eveningContactNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Just came by to say goodnight. The rest can wait till tomorrow.'**
+  String get eveningContactNote;
+
+  /// No description provided for @eveningContactWarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Dropping by to say goodnight. I\'m around if you feel like talking.'**
+  String get eveningContactWarm;
 
   /// No description provided for @appTitle.
   ///
@@ -403,6 +679,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Open original track ↗'**
   String get recordingOpenOriginal;
+
+  /// No description provided for @recordingOpenedOriginal.
+  ///
+  /// In en, this message translates to:
+  /// **'Opened the official track page for {title}.'**
+  String recordingOpenedOriginal(String title);
 
   /// No description provided for @companionPlaybackStopped.
   ///
@@ -575,7 +857,7 @@ abstract class AppLocalizations {
   /// No description provided for @cameraObservationStart.
   ///
   /// In en, this message translates to:
-  /// **'Enable gaze following'**
+  /// **'Start observation session'**
   String get cameraObservationStart;
 
   /// No description provided for @userGenderPreference.
@@ -623,20 +905,50 @@ abstract class AppLocalizations {
   /// No description provided for @cameraObservationStop.
   ///
   /// In en, this message translates to:
-  /// **'Stop camera observation'**
+  /// **'Stop observation session'**
   String get cameraObservationStop;
 
   /// No description provided for @cameraObservationDescription.
   ///
   /// In en, this message translates to:
-  /// **'The character follows your face and can respond to a smile, a close-up or a dark frame. Analysis runs on this device. Low-memory devices use hardware face positions and sizes. Images stay in memory and are discarded. A photo can trigger detection. Leaving this screen or backgrounding the app closes the camera.'**
+  /// **'The front camera provides face and lighting cues. Observe and listen also opens the microphone for this session. Camera and microphone data are processed on this device. Session dialogue stays out of chat history. Leaving the chat or putting the app in the background closes both sensors.'**
   String get cameraObservationDescription;
 
   /// No description provided for @cameraObservationEnable.
   ///
   /// In en, this message translates to:
-  /// **'Enable camera'**
+  /// **'Observe only'**
   String get cameraObservationEnable;
+
+  /// No description provided for @observationWithListening.
+  ///
+  /// In en, this message translates to:
+  /// **'Observe and listen'**
+  String get observationWithListening;
+
+  /// No description provided for @observationMute.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn off microphone and keep observing'**
+  String get observationMute;
+
+  /// No description provided for @observationListeningStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Observing and listening · Microphone enabled'**
+  String get observationListeningStatus;
+
+  /// No description provided for @observationReplyTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'The on-device reply took too long.'**
+  String get observationReplyTimeout;
+
+  /// No description provided for @observationCaptionStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Observing and listening · Microphone enabled, replies in captions'**
+  String get observationCaptionStatus;
 
   /// No description provided for @cameraObservationStarting.
   ///

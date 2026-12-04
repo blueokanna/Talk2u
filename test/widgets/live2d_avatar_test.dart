@@ -58,7 +58,11 @@ void main() {
       }
       controller.dispose();
     });
-    Widget app({bool visible = true, bool reduced = false}) => MaterialApp(
+    Widget app({
+      bool visible = true,
+      bool reduced = false,
+      AvatarAttention attention = AvatarAttention.idle,
+    }) => MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: MediaQuery(
@@ -67,6 +71,7 @@ void main() {
           modelPath: Live2dModelPaths.bundledMao,
           controller: controller,
           visible: visible,
+          attention: attention,
         ),
       ),
     );
@@ -74,6 +79,14 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(avatarChannel, isNotNull);
+    String? nativeAttention() =>
+        calls
+                .lastWhere((call) => call.method == 'setAttention')
+                .arguments['phase']
+            as String?;
+    expect(nativeAttention(), 'idle');
+    await tester.pumpWidget(app(attention: AvatarAttention.listening));
+    expect(nativeAttention(), 'listening');
     controller.perform('nod');
     await tester.pump();
     expect(calls.where((call) => call.method == 'perform'), hasLength(1));
@@ -86,7 +99,10 @@ void main() {
     );
     await tester.pump();
     expect(calls.where((call) => call.method == 'perform'), hasLength(1));
-    await tester.pumpWidget(app(visible: false));
+    await tester.pumpWidget(
+      app(visible: false, attention: AvatarAttention.thinking),
+    );
+    expect(nativeAttention(), 'listening');
     expect(
       (calls.lastWhere((call) => call.method == 'setRenderPolicy').arguments
           as Map)['active'],
@@ -95,7 +111,10 @@ void main() {
     controller.perform('nod');
     await tester.pump();
     expect(calls.where((call) => call.method == 'perform'), hasLength(1));
-    await tester.pumpWidget(app(reduced: true));
+    await tester.pumpWidget(
+      app(reduced: true, attention: AvatarAttention.thinking),
+    );
+    expect(nativeAttention(), 'thinking');
     controller.perform('nod');
     await tester.pump();
     expect(calls.where((call) => call.method == 'perform'), hasLength(1));

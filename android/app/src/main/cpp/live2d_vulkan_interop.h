@@ -21,11 +21,12 @@ public:
     void Initialize(JNIEnv* env, jobject surface, uint32_t width, uint32_t height);
     void Resize(uint32_t width, uint32_t height);
     void MakeCurrent();
-    void BeginFrame();
-    void EndFrame();
+    bool BeginFrame();
+    bool EndFrame();
     void Destroy();
 
     bool ready() const { return ready_; }
+    bool usesVulkan() const;
     std::string Diagnostics() const;
 
 private:

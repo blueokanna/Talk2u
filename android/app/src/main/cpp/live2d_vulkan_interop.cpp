@@ -44,6 +44,7 @@ struct VulkanInterop::Impl {
     EGLDisplay eglDisplay = EGL_NO_DISPLAY;
     EGLContext eglContext = EGL_NO_CONTEXT;
     EGLSurface eglPbuffer = EGL_NO_SURFACE;
+    EGLSurface eglWindow = EGL_NO_SURFACE;
     EGLConfig eglConfig = nullptr;
     EGLImageKHR eglImage = EGL_NO_IMAGE_KHR;
     GLuint eglTexture = 0;
@@ -80,6 +81,7 @@ struct VulkanInterop::Impl {
     std::vector<VkSemaphore> renderFinished;
     VkSemaphore importedEglFence = VK_NULL_HANDLE;
     VkFence frameFence = VK_NULL_HANDLE;
+    uint32_t imageIndex = 0;
     VkQueryPool timestampQueryPool = VK_NULL_HANDLE;
     bool timestampPending = false;
     bool timestampHasSample = false;
@@ -100,6 +102,15 @@ struct VulkanInterop::Impl {
         width = std::max(1U, requestedWidth);
         height = std::max(1U, requestedHeight);
         CreateEgl();
+        // The emulator's GLES translator and host Vulkan driver can present a
+        // blank shared image even when both accept the imported AHardwareBuffer.
+        const auto* renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+        if (renderer && std::strstr(renderer, "Android Emulator OpenGL ES Translator")) {
+            eglWindow = eglCreateWindowSurface(eglDisplay, eglConfig, window, nullptr);
+            Require(eglWindow != EGL_NO_SURFACE, "Failed to create emulator EGL window surface");
+            MakeCurrent();
+            return;
+        }
         CreateHardwareBuffer();
         CreateVulkan();
     }
@@ -112,7 +123,7 @@ struct VulkanInterop::Impl {
         Require(eglInitialize(eglDisplay, &major, &minor) == EGL_TRUE, "eglInitialize failed");
         Require(eglBindAPI(EGL_OPENGL_ES_API) == EGL_TRUE, "eglBindAPI failed");
         const EGLint configAttributes[] = {
-            EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+            EGL_SURFACE_TYPE, EGL_PBUFFER_BIT | EGL_WINDOW_BIT,
             EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
             EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
             EGL_NONE,
@@ -303,6 +314,11 @@ struct VulkanInterop::Impl {
                 "Vulkan AHardwareBuffer/fence entry points are unavailable");
 
         CreateSwapchain();
+        ImportRenderTarget();
+        CreateFrameResources();
+    }
+
+    void ImportRenderTarget() {
         VkExternalMemoryImageCreateInfo externalImageInfo{
             VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO};
         externalImageInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
@@ -351,6 +367,9 @@ struct VulkanInterop::Impl {
         Require(vkBindImageMemory(device, ahbImage, ahbMemory, 0) == VK_SUCCESS,
                 "vkBindImageMemory(AHardwareBuffer) failed");
 
+    }
+
+    void CreateFrameResources() {
         VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         poolInfo.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         poolInfo.queueFamilyIndex = queueFamily;
@@ -366,11 +385,6 @@ struct VulkanInterop::Impl {
         Require(vkCreateSemaphore(device, &semaphoreInfo, nullptr, &imageAvailable) == VK_SUCCESS &&
                     vkCreateSemaphore(device, &semaphoreInfo, nullptr, &importedEglFence) == VK_SUCCESS,
                 "vkCreateSemaphore failed");
-        renderFinished.resize(swapchainImages.size(), VK_NULL_HANDLE);
-        for (auto& semaphore : renderFinished) {
-            Require(vkCreateSemaphore(device, &semaphoreInfo, nullptr, &semaphore) == VK_SUCCESS,
-                    "vkCreateSemaphore(present) failed");
-        }
         VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         fenceInfo.flags = VK_FENCE_CREATE_SIGNALED_BIT;
         Require(vkCreateFence(device, &fenceInfo, nullptr, &frameFence) == VK_SUCCESS,
@@ -437,6 +451,36 @@ struct VulkanInterop::Impl {
         vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr);
         swapchainImages.resize(count);
         vkGetSwapchainImagesKHR(device, swapchain, &count, swapchainImages.data());
+        VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        renderFinished.resize(count, VK_NULL_HANDLE);
+        for (auto& semaphore : renderFinished) {
+            Require(vkCreateSemaphore(device, &semaphoreInfo, nullptr, &semaphore) == VK_SUCCESS,
+                    "vkCreateSemaphore(present) failed");
+        }
+    }
+
+    void RebuildSwapchain() {
+        Require(vkDeviceWaitIdle(device) == VK_SUCCESS, "Vulkan presentation queue did not drain");
+        for (auto semaphore : renderFinished) vkDestroySemaphore(device, semaphore, nullptr);
+        renderFinished.clear();
+        vkDestroySwapchainKHR(device, swapchain, nullptr);
+        swapchain = VK_NULL_HANDLE;
+        CreateSwapchain();
+    }
+
+    void Resize(uint32_t newWidth, uint32_t newHeight) {
+        width = newWidth;
+        height = newHeight;
+        if (eglWindow != EGL_NO_SURFACE) return;
+        RebuildSwapchain();
+        glFinish();
+        vkDestroyImage(device, ahbImage, nullptr);
+        vkFreeMemory(device, ahbMemory, nullptr);
+        ahbImage = VK_NULL_HANDLE;
+        ahbMemory = VK_NULL_HANDLE;
+        DestroySharedTarget();
+        CreateHardwareBuffer();
+        ImportRenderTarget();
     }
 
     int ExportEglFence() {
@@ -452,17 +496,33 @@ struct VulkanInterop::Impl {
     }
 
     void MakeCurrent() {
-        Require(eglMakeCurrent(eglDisplay, eglPbuffer, eglPbuffer, eglContext) == EGL_TRUE,
+        const EGLSurface target = eglWindow == EGL_NO_SURFACE ? eglPbuffer : eglWindow;
+        Require(eglMakeCurrent(eglDisplay, target, target, eglContext) == EGL_TRUE,
                 "eglMakeCurrent failed for Live2D frame");
         glBindFramebuffer(GL_FRAMEBUFFER, eglFramebuffer);
         glViewport(0, 0, static_cast<GLsizei>(width), static_cast<GLsizei>(height));
     }
 
-    void BeginFrame() {
-        Require(vkWaitForFences(device, 1, &frameFence, VK_TRUE, UINT64_MAX) == VK_SUCCESS,
-                "vkWaitForFences failed");
-        PollTimestampQuery();
+    bool BeginFrame() {
+        if (device != VK_NULL_HANDLE) {
+            const auto status = vkGetFenceStatus(device, frameFence);
+            if (status == VK_NOT_READY) return false;
+            Require(status == VK_SUCCESS, "vkGetFenceStatus failed");
+            PollTimestampQuery();
+            // Only update and draw Cubism when this frame can be presented.
+            const auto acquire = vkAcquireNextImageKHR(device, swapchain, 0, imageAvailable,
+                                                        VK_NULL_HANDLE, &imageIndex);
+            if (acquire == VK_TIMEOUT || acquire == VK_NOT_READY) return false;
+            if (acquire == VK_ERROR_OUT_OF_DATE_KHR) {
+                ++outOfDateFrames;
+                RebuildSwapchain();
+                return false;
+            }
+            if (acquire == VK_SUBOPTIMAL_KHR) ++suboptimalFrames;
+            else Require(acquire == VK_SUCCESS, "vkAcquireNextImageKHR failed");
+        }
         MakeCurrent();
+        return true;
     }
 
     void PollTimestampQuery() {
@@ -493,7 +553,11 @@ struct VulkanInterop::Impl {
         }
     }
 
-    void EndFrame() {
+    bool EndFrame() {
+        if (eglWindow != EGL_NO_SURFACE) {
+            Require(eglSwapBuffers(eglDisplay, eglWindow) == EGL_TRUE, "eglSwapBuffers failed");
+            return true;
+        }
         const int fenceFd = ExportEglFence();
         VkImportSemaphoreFdInfoKHR importInfo{VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR};
         importInfo.semaphore = importedEglFence;
@@ -504,18 +568,6 @@ struct VulkanInterop::Impl {
         // Ownership transfers to Vulkan only when import succeeds.
         if (imported != VK_SUCCESS) close(fenceFd);
         Require(imported == VK_SUCCESS, "vkImportSemaphoreFdKHR(EGL fence) failed");
-        uint32_t imageIndex = 0;
-        const VkResult acquire = vkAcquireNextImageKHR(
-            device, swapchain, UINT64_MAX, imageAvailable, VK_NULL_HANDLE, &imageIndex);
-        if (acquire == VK_ERROR_OUT_OF_DATE_KHR) {
-            ++outOfDateFrames;
-            return;
-        }
-        if (acquire == VK_SUBOPTIMAL_KHR) {
-            ++suboptimalFrames;
-        } else {
-            Require(acquire == VK_SUCCESS, "vkAcquireNextImageKHR failed");
-        }
         vkResetCommandBuffer(commandBuffer, 0);
         VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         Require(vkBeginCommandBuffer(commandBuffer, &beginInfo) == VK_SUCCESS,
@@ -603,11 +655,14 @@ struct VulkanInterop::Impl {
         const VkResult present = vkQueuePresentKHR(queue, &presentInfo);
         if (present == VK_ERROR_OUT_OF_DATE_KHR) {
             ++outOfDateFrames;
+            RebuildSwapchain();
+            return false;
         } else if (present == VK_SUBOPTIMAL_KHR) {
             ++suboptimalFrames;
         } else {
             Require(present == VK_SUCCESS, "vkQueuePresentKHR failed");
         }
+        return true;
     }
 
     void DestroySharedTarget() {
@@ -658,12 +713,14 @@ struct VulkanInterop::Impl {
             eglMakeCurrent(eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
             if (eglContext != EGL_NO_CONTEXT) eglDestroyContext(eglDisplay, eglContext);
             if (eglPbuffer != EGL_NO_SURFACE) eglDestroySurface(eglDisplay, eglPbuffer);
+            if (eglWindow != EGL_NO_SURFACE) eglDestroySurface(eglDisplay, eglWindow);
             // EGL_DEFAULT_DISPLAY is shared with Flutter and other renderers.
             // Destroy our objects only; terminating it invalidates their contexts.
         }
         eglDisplay = EGL_NO_DISPLAY;
         eglContext = EGL_NO_CONTEXT;
         eglPbuffer = EGL_NO_SURFACE;
+        eglWindow = EGL_NO_SURFACE;
         if (window != nullptr) ANativeWindow_release(window);
         window = nullptr;
     }
@@ -692,24 +749,14 @@ void VulkanInterop::Initialize(JNIEnv* env, jobject surface, uint32_t width, uin
 void VulkanInterop::Resize(uint32_t width, uint32_t height) {
     if (!impl_ || !ready_) return;
     if (impl_->width == std::max(1U, width) && impl_->height == std::max(1U, height)) return;
-    ANativeWindow* window = impl_->window;
-    // Transfer the existing owned reference; acquiring another leaks on resize.
-    impl_->window = nullptr;
-    impl_->Destroy();
-    impl_ = std::make_unique<Impl>();
     ready_ = false;
-    try {
-        impl_->Initialize(window, width, height);
-        ready_ = true;
-    } catch (...) {
-        impl_.reset();
-        throw;
-    }
+    impl_->Resize(std::max(1U, width), std::max(1U, height));
+    ready_ = true;
 }
 
-void VulkanInterop::BeginFrame() {
+bool VulkanInterop::BeginFrame() {
     Require(impl_ != nullptr && ready_, "Vulkan compositor is not ready");
-    impl_->BeginFrame();
+    return impl_->BeginFrame();
 }
 
 void VulkanInterop::MakeCurrent() {
@@ -717,9 +764,9 @@ void VulkanInterop::MakeCurrent() {
     impl_->MakeCurrent();
 }
 
-void VulkanInterop::EndFrame() {
+bool VulkanInterop::EndFrame() {
     Require(impl_ != nullptr && ready_, "Vulkan compositor is not ready");
-    impl_->EndFrame();
+    return impl_->EndFrame();
 }
 
 void VulkanInterop::Destroy() {
@@ -730,6 +777,7 @@ void VulkanInterop::Destroy() {
 
 std::string VulkanInterop::Diagnostics() const {
     if (!impl_ || !ready_) return "{\"ready\":false}";
+    if (!usesVulkan()) return "{\"ready\":false,\"backend\":\"EGL window\"}";
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(impl_->physicalDevice, &properties);
     return std::string("{\"ready\":true,\"backend\":\"Vulkan\",\"device\":\"") +
@@ -745,6 +793,10 @@ std::string VulkanInterop::Diagnostics() const {
              : std::string()) + "}," +
         "\"outOfDateFrames\":" + std::to_string(impl_->outOfDateFrames) +
         ",\"suboptimalFrames\":" + std::to_string(impl_->suboptimalFrames) + "}";
+}
+
+bool VulkanInterop::usesVulkan() const {
+    return impl_ && impl_->device != VK_NULL_HANDLE;
 }
 
 }  // namespace talk2u

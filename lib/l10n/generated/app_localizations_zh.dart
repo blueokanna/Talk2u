@@ -9,6 +9,132 @@ class AppLocalizationsZh extends AppLocalizations {
   AppLocalizationsZh([String locale = 'zh']) : super(locale);
 
   @override
+  String get photoDayPartial => 'Android 只授权了部分照片。';
+
+  @override
+  String get photoDayDenied => '需要先在 Android 中允许读取照片，才能汇总相册。';
+
+  @override
+  String get photoDayUnavailable => '暂时无法读取本机相册。';
+
+  @override
+  String get photoDayUnclear => '这些照片的画面内容还无法可靠辨认。';
+
+  @override
+  String photoDaySummary(String date, int total, int analyzed) {
+    return '可访问的相册中有 $total 张照片的拍摄日期是 $date。已在手机上分析 $analyzed 张。';
+  }
+
+  @override
+  String photoDayLabel(String label, int count) {
+    return '$label（$count 张）';
+  }
+
+  @override
+  String photoDaySubjects(String subjects) {
+    return '画面中识别到$subjects。';
+  }
+
+  @override
+  String get lookupTopic => '你想查哪一项？';
+
+  @override
+  String get lookupOffline => '手机现在离线，没能搜索。';
+
+  @override
+  String get lookupNoApps => '在手机桌面可见的应用中没有查到匹配项。';
+
+  @override
+  String get lookupNoPages => '搜索没有找到结果。';
+
+  @override
+  String get lookupWebFailed => '搜索服务暂时没有返回可用结果。';
+
+  @override
+  String get lookupAppsFailed => '暂时无法读取手机的应用信息。';
+
+  @override
+  String get lookupReadOnly => '暂不支持这项操作。目前可以查询，也可以在你确认后导出当前对话。';
+
+  @override
+  String get agentClarify => '一次可以发三项查询。请写清楚每项操作，例如「搜索 Cubism；列出手机上安装了哪些应用」。';
+
+  @override
+  String get agentChecking => '正在识别请求';
+
+  @override
+  String get agentSearching => '正在搜索网页';
+
+  @override
+  String get agentReadingApps => '正在查看已安装的应用';
+
+  @override
+  String get agentReadingPhotos => '正在本机分析相册';
+
+  @override
+  String agentStep(String action, int step, int total) {
+    return '$action · 第 $step 项，共 $total 项';
+  }
+
+  @override
+  String agentAppMatches(int count) {
+    return '在本机查到 $count 个匹配的应用';
+  }
+
+  @override
+  String get agentWebMatches => '搜索结果';
+
+  @override
+  String get chatLinkFailed => '暂时无法打开这个链接。';
+
+  @override
+  String get agentSearchWeb => '搜索网页';
+
+  @override
+  String get agentInstalledApps => '已安装的应用';
+
+  @override
+  String get agentYesterdayPhotos => '昨天的照片';
+
+  @override
+  String agentSearchPrompt(String query) {
+    return '搜索 $query';
+  }
+
+  @override
+  String get agentAppsPrompt => '列出手机上安装了哪些应用';
+
+  @override
+  String get agentPhotosPrompt => '我昨天都拍了什么照片？';
+
+  @override
+  String get agentSearchTopic => '搜索内容';
+
+  @override
+  String get agentExportConversation => '导出对话';
+
+  @override
+  String get agentExportPrompt => '导出当前对话';
+
+  @override
+  String get agentExportConfirmation => '将当前对话中的消息保存为纯文本文件，并由你选择保存位置？';
+
+  @override
+  String get agentExportChooseLocation => '选择保存位置';
+
+  @override
+  String get agentExportEmpty => '当前没有可导出的已保存消息。';
+
+  @override
+  String get agentExportSaved => '已导出对话。';
+
+  @override
+  String get agentExportFailed => '未能保存对话。';
+
+  @override
+  String get agentExportYou => '你';
+
+  @override
   String get connectDesktopRuntime => '查找这台电脑上的模型';
 
   @override
@@ -79,6 +205,32 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get contactPermission => '请在 Android 系统设置中允许 Talk2U 发送通知，以便接收角色邀请。';
+
+  @override
+  String get contactBackground => '退出 Talk2U 后也能收到消息。Android 可能延后投递。';
+
+  @override
+  String contactNext(String time) {
+    return '下次计划联系时间 $time';
+  }
+
+  @override
+  String get contactOpenNotifications => '打开通知设置';
+
+  @override
+  String get contactExactAlarms => '允许更准时地联系';
+
+  @override
+  String get morningContactNote => '早呀，给你留句早安。等你慢慢醒。';
+
+  @override
+  String get morningContactWarm => '醒了的话，就收下我这句早安吧。';
+
+  @override
+  String get eveningContactNote => '来跟你道声晚安。今天剩下的事，明天再慢慢来。';
+
+  @override
+  String get eveningContactWarm => '我冒个泡说声晚安。想说话的话，我在。';
 
   @override
   String get appTitle => 'Talk2U';
@@ -169,6 +321,11 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get recordingOpenOriginal => '打开原曲页面 ↗';
+
+  @override
+  String recordingOpenedOriginal(String title) {
+    return '已打开《$title》的官方曲目页。';
+  }
 
   @override
   String get companionPlaybackStopped => '已停止播放。';
@@ -262,7 +419,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get touchStepBackBlunt => '变态！你离我远一点！';
 
   @override
-  String get cameraObservationStart => '开启视线跟随';
+  String get cameraObservationStart => '开启观察会话';
 
   @override
   String get userGenderPreference => '你的性别';
@@ -286,14 +443,29 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ferUnavailable => 'FER+ 未能启动，请检查模型和设备运行环境。';
 
   @override
-  String get cameraObservationStop => '关闭摄像头观察';
+  String get cameraObservationStop => '停止观察会话';
 
   @override
   String get cameraObservationDescription =>
-      '角色会看向镜头里的人脸，也能对微笑、靠近和画面变暗作出回应。分析在本机运行，低内存设备使用硬件提供的人脸位置和大小。图像仅在内存中短暂处理，照片也可能触发检测。离开页面或切到后台会关闭摄像头。';
+      '前置相机提供人脸和光线线索。选择“观察＋聆听”会为本次会话开启麦克风。画面和音频均在本机处理，对话不写入聊天记录。离开聊天页或进入后台会关闭镜头和麦克风。';
 
   @override
-  String get cameraObservationEnable => '开启摄像头';
+  String get cameraObservationEnable => '仅观察';
+
+  @override
+  String get observationWithListening => '观察＋聆听';
+
+  @override
+  String get observationMute => '关闭麦克风，继续观察';
+
+  @override
+  String get observationListeningStatus => '观察＋聆听 · 麦克风已启用';
+
+  @override
+  String get observationReplyTimeout => '端侧回复超时。';
+
+  @override
+  String get observationCaptionStatus => '观察＋聆听 · 麦克风已启用，角色用字幕回应';
 
   @override
   String get cameraObservationStarting => '正在开启摄像头';

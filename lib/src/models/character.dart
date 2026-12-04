@@ -192,6 +192,13 @@ class CharacterStore {
       _characters.insert(0, character);
     }
     _characters.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    if (Platform.isAndroid) {
+      ContactSchedule.channel.invokeMethod<void>('updateCharacter', {
+        'id': character.id,
+        'name': character.name,
+        'persona': character.buildSystemPrompt(),
+      }).ignore();
+    }
   }
 
   Future<void> delete(String id) async {

@@ -18,11 +18,13 @@ import java.util.zip.ZipInputStream
 import org.json.JSONObject
 
 private val senseVoiceTag = Regex("<\\|[^|>]*\\|>")
+private val nonSpeechTag = Regex("<\\|(?:nospeech|bgm|music|applause|laughter|cry|sneeze|breath|cough|event_unk)\\|>", RegexOption.IGNORE_CASE)
 
 internal fun speechWindowText(raw: String, event: String): String {
     val label = event.trim().removePrefix("<|").removeSuffix("|>").lowercase()
     // Some decoder versions omit the event on ordinary speech.
     if (label.isNotEmpty() && label != "speech") return ""
+    if (nonSpeechTag.containsMatchIn(raw)) return ""
     val text = raw.replace(senseVoiceTag, "").trim()
     return if (text.any { it.isLetterOrDigit() }) text else ""
 }
@@ -192,7 +194,7 @@ internal class SenseVoiceQnnRuntime(private val context: Context) : AutoCloseabl
      */
     private fun boundaryFor(pcm16le: ByteArray, start: Int): Int {
         val hardEnd = minOf(start + MAX_PCM_BYTES, pcm16le.size)
-        if (hardEnd - start < MAX_PCM_BYTES) return hardEnd
+        if (hardEnd == pcm16le.size) return hardEnd
         val searchBytes = minOf(SILENCE_SEARCH_BYTES, MAX_PCM_BYTES / 4)
         val searchStart = hardEnd - searchBytes
         var best = hardEnd

@@ -285,6 +285,18 @@ class OfflineLlmService extends ChangeNotifier {
 
   bool get supported => defaultTargetPlatform == TargetPlatform.android;
 
+  Future<bool> get deviceDisconnected async {
+    if (!supported) return false;
+    try {
+      return await _runtimeChannel.invokeMethod<bool>('hasActiveNetwork') ==
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   String? get activeBackend => runtimeCapabilities['activeBackend']?.toString();
 
   /// True only for a backend that executes on an accelerator, after a completed
@@ -734,10 +746,7 @@ class OfflineLlmService extends ChangeNotifier {
       try {
         final result = await _runtimeChannel.invokeMethod<String>('generate', {
           'messages': normalized.map((message) => message.toMap()).toList(),
-          'maxTokens': (maxTokens ?? maxOutputTokens).clamp(
-            256,
-            maxOutputTokens,
-          ),
+          'maxTokens': (maxTokens ?? maxOutputTokens).clamp(1, maxOutputTokens),
           'generationId': generationId,
           'accelerator': accelerator ?? acceleratorPreference,
         });

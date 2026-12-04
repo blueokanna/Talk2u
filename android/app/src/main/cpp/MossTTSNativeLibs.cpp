@@ -119,7 +119,8 @@ Java_com_blue_talk2u_NativeMossRuntime_nativeProbeQnn(
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_blue_talk2u_NativeMossRuntime_nativeRun(
     JNIEnv* env, jclass, jlong handle, jstring text, jstring output_path,
-    jstring voice, jint max_frames, jlong seed, jobject cancellation) {
+    jstring voice, jint max_frames, jlong seed, jboolean parallel_codec,
+    jboolean collect_envelope, jobject cancellation) {
     return Guard<jstring>(env, nullptr, [&] {
         const auto session = SessionFor(handle);
         UtfChars input_text(env, text, "text");
@@ -140,7 +141,8 @@ Java_com_blue_talk2u_NativeMossRuntime_nativeRun(
         };
         const auto result = session->Synthesize(input_text.String(), output.String(),
                                                 selected_voice.String(), max_frames,
-                                                static_cast<uint64_t>(seed), check_cancelled);
+                                                 static_cast<uint64_t>(seed), parallel_codec == JNI_TRUE,
+                                                 collect_envelope == JNI_TRUE, check_cancelled);
         return env->NewStringUTF(result.ToJson().c_str());
     });
 }

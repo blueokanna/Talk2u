@@ -89,10 +89,11 @@ internal object Live2dNativeBridge {
     )
     external fun nativeSurfaceChanged(handle: Long, width: Int, height: Int, textures: Live2dTextures)
     external fun nativeSurfaceDestroyed(handle: Long)
-    external fun nativeDrawFrame(handle: Long): Boolean
+    external fun nativeDrawFrame(handle: Long): Int
     external fun nativeSetRenderPolicy(handle: Long, active: Boolean, reducedMotion: Boolean)
     external fun nativeSetBackgroundColor(handle: Long, backgroundColor: Int)
     external fun nativeSetGaze(handle: Long, x: Float, y: Float, tracking: Boolean)
+    external fun nativeSetAttention(handle: Long, phase: Int)
     external fun nativeHitTest(handle: Long, x: Float, y: Float): String
     external fun nativeSetMouth(handle: Long, value: Float)
     external fun nativeSetSpeaking(handle: Long, value: Boolean)
@@ -162,7 +163,8 @@ private class ManagedLive2dVulkanTextureView(
         fun onSurfaceCreated(surface: Surface, width: Int, height: Int)
         fun onSurfaceChanged(width: Int, height: Int)
         fun onSurfaceDestroyed()
-        fun onDrawFrame()
+        /** True when presentation was deferred and even a still pose needs another vsync. */
+        fun onDrawFrame(): Boolean
         fun onDetached()
     }
 
@@ -173,18 +175,36 @@ private class ManagedLive2dVulkanTextureView(
     @Volatile private var stopped = false
     private var frameScheduled = false
     private var continuous = true
+    private var highRefreshRate = true
+    private var nextAnimationFrameAt = 0L
     private var dirty = true
     @Volatile private var visibleToUser = true
     @Volatile private var nativeSurfaceCreated = false
     private var activeSurfaceTexture: SurfaceTexture? = null
     private var activeSurface: Surface? = null
+    private var pendingWidth = 0
+    private var pendingHeight = 0
     private lateinit var choreographer: Choreographer
     private val frameCallback =
-            Choreographer.FrameCallback {
+            Choreographer.FrameCallback { vsyncNanos ->
                 frameScheduled = false
                 if (!stopped && resumed && attached && visibleToUser && nativeSurfaceCreated) {
-                    dirty = false
-                    callbacks.onDrawFrame()
+                    if (pendingWidth > 0 || !continuous || highRefreshRate ||
+                        vsyncNanos + VSYNC_TOLERANCE_NANOS >= nextAnimationFrameAt
+                    ) {
+                        if (pendingWidth > 0) {
+                            callbacks.onSurfaceChanged(pendingWidth, pendingHeight)
+                            pendingWidth = 0
+                        }
+                        if (continuous && !highRefreshRate) {
+                            // Keep the cadence across small vsync jitter and rebase after a stall.
+                            if (vsyncNanos - nextAnimationFrameAt >= INLINE_FRAME_INTERVAL_NANOS) {
+                                nextAnimationFrameAt = vsyncNanos
+                            }
+                            nextAnimationFrameAt += INLINE_FRAME_INTERVAL_NANOS
+                        }
+                        dirty = callbacks.onDrawFrame()
+                    }
                 }
                 scheduleFrame()
             }
@@ -207,6 +227,18 @@ private class ManagedLive2dVulkanTextureView(
             continuous = value
             dirty = true
             scheduleFrame()
+        }
+    }
+
+    fun setHighRefreshRate(enabled: Boolean) {
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            val rate = if (enabled) View.REQUESTED_FRAME_RATE_CATEGORY_HIGH else INLINE_FRAME_RATE
+            if (requestedFrameRate != rate) requestedFrameRate = rate
+        }
+        renderHandler.post {
+            if (highRefreshRate == enabled) return@post
+            highRefreshRate = enabled
+            nextAnimationFrameAt = 0L
         }
     }
 
@@ -268,8 +300,9 @@ private class ManagedLive2dVulkanTextureView(
 
     override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
         renderHandler.post {
-            if (!stopped && nativeSurfaceCreated && activeSurfaceTexture === texture) {
-                callbacks.onSurfaceChanged(width.coerceAtLeast(1), height.coerceAtLeast(1))
+            if (!stopped && nativeSurfaceCreated && activeSurfaceTexture === texture && width > 0 && height > 0) {
+                pendingWidth = width
+                pendingHeight = height
                 dirty = true
                 scheduleFrame()
             }
@@ -294,6 +327,7 @@ private class ManagedLive2dVulkanTextureView(
     private fun releaseActiveSurface() {
         if (nativeSurfaceCreated) callbacks.onSurfaceDestroyed()
         nativeSurfaceCreated = false
+        pendingWidth = 0
         activeSurfaceTexture = null
         activeSurface?.release()
         activeSurface = null
@@ -336,9 +370,6 @@ private class ManagedLive2dVulkanTextureView(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (android.os.Build.VERSION.SDK_INT >= 35) {
-            requestedFrameRate = View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
-        }
         attached = true
         visibleToUser = isShown && windowVisibility == View.VISIBLE
         requestFrame()
@@ -354,6 +385,12 @@ private class ManagedLive2dVulkanTextureView(
         }
         callbacks.onDetached()
         super.onDetachedFromWindow()
+    }
+
+    companion object {
+        private const val INLINE_FRAME_RATE = 60f
+        private const val INLINE_FRAME_INTERVAL_NANOS = 1_000_000_000L / 60
+        private const val VSYNC_TOLERANCE_NANOS = 1_000_000L
     }
 }
 
@@ -467,6 +504,7 @@ private class Live2dView(
         ?.isAtLeast(Lifecycle.State.RESUMED) ?: true
     private var policyActive = creationParams["active"] != false
     private var reducedMotion = creationParams["reducedMotion"] == true
+    private var highRefreshRate = creationParams["highRefreshRate"] != false
 
     init {
         channel.setMethodCallHandler(this)
@@ -491,6 +529,7 @@ private class Live2dView(
         val view = renderView ?: return
         val active = lifecycleResumed && policyActive && !disposed && !retired && !failed
         val handle = nativeHandle
+        view.setHighRefreshRate(active && !reducedMotion && highRefreshRate)
         view.setContinuous(!reducedMotion)
         val reduced = reducedMotion
         view.queueEvent {
@@ -510,6 +549,7 @@ private class Live2dView(
             "setRenderPolicy" -> {
                 policyActive = call.argument<Boolean>("active") == true
                 reducedMotion = call.argument<Boolean>("reducedMotion") == true
+                highRefreshRate = call.argument<Boolean>("highRefreshRate") ?: highRefreshRate
                 applyRenderPolicy()
                 result.success(null)
             }
@@ -537,6 +577,14 @@ private class Live2dView(
                     (call.argument<Double>("y") ?: 0.0).toFloat(),
                     call.argument<Boolean>("tracking") == true,
                 )
+            }
+            "setAttention" -> enqueue(result) { handle ->
+                val phase = when (call.argument<String>("phase")) {
+                    "listening" -> 1
+                    "thinking" -> 2
+                    else -> 0
+                }
+                Live2dNativeBridge.nativeSetAttention(handle, phase)
             }
             "hitTest" -> {
                 val x = call.argument<Double>("x") ?: 0.0
@@ -831,15 +879,15 @@ private class Live2dView(
                                                 .onFailure { reportError(it, true) }
                                     }
 
-                                    override fun onDrawFrame() {
+                                    override fun onDrawFrame(): Boolean {
                                         val handle = nativeHandle
                                         if (disposed || failed || !surfaceReady || handle <= 0)
-                                                return
-                                        runCatching {
-                                            if (Live2dNativeBridge.nativeDrawFrame(handle))
-                                                    reportReady(handle)
-                                        }
-                                                .onFailure { reportError(it, true) }
+                                                return false
+                                        return runCatching {
+                                            val frame = Live2dNativeBridge.nativeDrawFrame(handle)
+                                            if (frame == 1) reportReady(handle)
+                                            frame < 0
+                                        }.getOrElse { reportError(it, true); false }
                                     }
 
                                     override fun onDetached() {

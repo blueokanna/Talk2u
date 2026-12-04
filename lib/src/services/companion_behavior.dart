@@ -17,15 +17,24 @@ class CompanionAttention {
   bool _concerned = false;
   CompanionSignal? _candidate;
   int _candidateSince = 0;
+  int? _lastSample;
 
   CompanionSignal? observe(CameraObservationState state) {
-    if (!state.isObserving) {
+    if (!state.isObserving || state.faceCount > 1) {
       _firstSeen = _absentSince = _lastReaction = null;
       _present = _near = _smiling = _dark = _concerned = false;
       _candidate = null;
+      _lastSample = null;
       return null;
     }
     final now = state.timestampMillis;
+    final last = _lastSample;
+    if (last != null && now <= last) return null;
+    if (last != null && now - last > 2000) {
+      _candidate = null;
+      _firstSeen = null;
+    }
+    _lastSample = now;
     final face = state.primaryFace;
     final light = state.luma;
     if (light != null && light > .23) _dark = false;
@@ -39,8 +48,8 @@ class CompanionAttention {
     } else {
       _absentSince = null;
       _firstSeen ??= now;
-      if ((face.smile ?? 0) < .45) _smiling = false;
-      if ((face.sadness ?? 0) < .45) _concerned = false;
+      if (face.smile != null && face.smile! < .45) _smiling = false;
+      if (face.sadness != null && face.sadness! < .45) _concerned = false;
       if ((face.area ?? 0) < .16) _near = false;
       if (!_present) {
         if (now - _firstSeen! >= 500) signal = CompanionSignal.arrival;

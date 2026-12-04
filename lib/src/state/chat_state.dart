@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:talk2u/src/models/character.dart';
@@ -9,10 +10,13 @@ import 'package:talk2u/src/models/provider_profile.dart';
 import 'package:talk2u/src/l10n/app_strings.dart';
 import 'package:talk2u/src/prompts/persona_prompts.dart';
 import 'package:talk2u/src/prompts/offline_prompt.dart';
+import 'package:talk2u/src/prompts/companion_tool_prompt.dart';
 import 'package:talk2u/src/rust/api/chat_api.dart' as rust_api;
 import 'package:talk2u/src/rust/api/data_models.dart';
 import 'package:talk2u/src/services/offline_llm_service.dart';
 import 'package:talk2u/src/services/contact_schedule.dart';
+import 'package:talk2u/src/services/companion_agent.dart';
+import 'package:talk2u/src/services/photo_day.dart';
 import 'package:talk2u/src/settings/ui_preferences.dart';
 
 @visibleForTesting
@@ -45,15 +49,13 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   final Future<List<ConversationSummary>> Function() _listConversations;
   final SaveAssistantMessage _saveAssistant;
   final UiPreferences? preferences;
-  String get runtimeContext {
+  String get runtimeContext => _turnContext(spoken: false);
+
+  String _turnContext({required bool spoken}) {
     final now = DateTime.now();
-    final needsDefaultIdentity =
-        _currentCharacter == null &&
-        !_messages.any((message) => message.role == MessageRole.system);
-    final identity = needsDefaultIdentity ? defaultCompanionIdentity : '';
-    return '$identity$companionVisualStyle\nDevice local time ${now.toIso8601String().split('.').first}, UTC offset ${now.timeZoneOffset.inMinutes} minutes. '
-        'User gender preference ${preferences?.userGender.name ?? 'male'}. '
-        'App language ${preferences?.language.name ?? 'system'}, automatic speech ${preferences?.autoReadReplies ?? true}, model $_selectedModel.';
+    return '${spoken ? companionSpokenStyle : companionVisualStyle}\n'
+        'Local time ${now.toIso8601String().split('.').first}. '
+        'User gender preference ${preferences?.userGender.name ?? 'male'}.';
   }
 
   Future<String> inferTool(String instructions, String user) async {
@@ -61,7 +63,14 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     await _stoppingDraft;
     final provider = selectedProvider;
     if (_disposed || _isStreaming || provider == null) return '';
-    if (provider.isLocal) {
+    final selection = _selectionToken;
+    final useLocal = await _useLocalForTurn();
+    if (_disposed ||
+        selection != _selectionToken ||
+        !identical(provider, selectedProvider)) {
+      return '';
+    }
+    if (useLocal) {
       final local = OfflineLlmService.instance;
       if (!local.modelReady || local.generating) return '';
       final ticket = _toolTicket = Object();
@@ -125,6 +134,11 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   bool _appActive = true;
   bool _preparingSend = false;
   int _selectionToken = 0;
+  final _streamUpdates = ValueNotifier(0);
+  Listenable get streamUpdates => _streamUpdates;
+  final _agentProgress = ValueNotifier<AgentProgress?>(null);
+  ValueListenable<AgentProgress?> get agentProgress => _agentProgress;
+  StreamController<void>? _agentCancellation;
 
   @override
   void notifyListeners() {
@@ -134,6 +148,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     if (!identical(_messagesViewSource, _messages)) {
       _messagesView = UnmodifiableListView(_messages);
       _messagesViewSource = _messages;
+      _displayMessagesCache = null;
     }
     super.notifyListeners();
   }
@@ -144,7 +159,10 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
       _appActive = true;
       // Materialise whatever streamed while the app was in the background and
       // repaint once; no timer was running during that time.
-      if (_isStreaming) notifyListeners();
+      if (_isStreaming) {
+        _streamUpdates.value++;
+        notifyListeners();
+      }
       return;
     }
     // A backgrounded app has no visible transcript. Cancelling the repaint
@@ -174,7 +192,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   );
   Object? _messagesViewSource;
   List<Message>? _displayMessagesCache;
-  Object? _displayCacheKey;
+  (bool, String?)? _displayCacheKey;
   int _displayMessagesBuildCount = 0;
   String? _errorMessage;
   String? _lastFailedContent;
@@ -214,6 +232,10 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   bool get enableThinking => _enableThinking;
   bool get isStreaming => _isStreaming;
 
+  /// Reads persisted messages without changing the active transcript.
+  Future<List<Message>?> readSavedMessages(String conversationId) async =>
+      (await _readConversation(conversationId))?.messages;
+
   /// Raw reply events for consumers that must react before persistence.
   ///
   /// The call screen uses this to start TTS on the first sentence instead of
@@ -246,7 +268,26 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   String? get regeneratingMessageId => _regeneratingMessageId;
   List<ConversationSummary> get conversations => _conversations;
   Character? get currentCharacter => _currentCharacter;
+  String get currentPersona {
+    final character = _currentCharacter;
+    if (character != null) return character.buildSystemPrompt();
+    final saved = _messages
+        .where(
+          (m) => m.role == MessageRole.system && m.content.trim().isNotEmpty,
+        )
+        .firstOrNull
+        ?.content;
+    return saved == null || isBundledCompanionPrompt(saved)
+        ? defaultCompanionPrompt
+        : saved;
+  }
+
   String get selectedModel => _selectedModel;
+  String get responseModel =>
+      _streamAgentModel ??
+      (usesAndroidOfflineProvider
+          ? ProviderProfile.androidOffline.chatModel
+          : _selectedModel);
   List<ProviderProfile> get providers => List.unmodifiable(_providers);
   String get selectedProviderId => _selectedProviderId;
   ProviderProfile? get selectedProvider {
@@ -256,17 +297,21 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     return null;
   }
 
-  bool get usesAndroidOfflineProvider =>
-      _selectedProviderId == ProviderProfile.androidOfflineId;
+  bool _streamUsesLocalModel = false;
+  String? _streamAgentModel;
+  bool get usesAndroidOfflineProvider => _isStreaming
+      ? _streamUsesLocalModel
+      : _selectedProviderId == ProviderProfile.androidOfflineId;
+
+  Future<bool> _useLocalForTurn() async =>
+      selectedProvider?.isLocal == true ||
+      _messages.any((m) => m.model == PhotoDay.model) ||
+      await OfflineLlmService.instance.deviceDisconnected;
 
   DialogueStyle get dialogueStyle => _dialogueStyle;
 
   List<Message> get displayMessages {
-    final key = Object.hash(
-      identityHashCode(_messages),
-      _isStreaming,
-      _regeneratingMessageId,
-    );
+    final key = (_isStreaming, _regeneratingMessageId);
     if (_displayMessagesCache == null || _displayCacheKey != key) {
       _displayCacheKey = key;
       _displayMessagesBuildCount++;
@@ -516,6 +561,16 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  void refreshCurrentCharacter() {
+    final active = _currentCharacter;
+    if (active == null) return;
+    final updated = CharacterStore.instance.getById(active.id);
+    if (updated == null || identical(active, updated)) return;
+    cancelOpeningDraft();
+    _currentCharacter = updated;
+    notifyListeners();
+  }
+
   Future<bool> loadConversation(String id, {bool preserveError = false}) async {
     if (_currentConversationId != id) {
       _abortActiveGeneration();
@@ -671,6 +726,17 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
       final msgIndex = _messages.indexWhere((m) => m.id == assistantMessageId);
       if (msgIndex < 0 || isCompanionOpening(_messages[msgIndex])) return;
       final rejectedReply = _messages[msgIndex].content;
+      final request = _messages.reversed
+          .skip(_messages.length - msgIndex)
+          .where((message) => message.role == MessageRole.user)
+          .firstOrNull;
+      final agent = CompanionAgentPlan.fromUser(request?.content ?? '');
+      final local = agent != null || await _useLocalForTurn();
+      if (_disposed || selectionToken != _selectionToken) return;
+      if (local && agent == null && !await _localModelReady()) {
+        return;
+      }
+      if (_disposed || selectionToken != _selectionToken) return;
 
       final hasLaterMessages = _messages
           .skip(msgIndex + 1)
@@ -680,7 +746,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
       // lets Rust extract the previous text for an explicit anti-repetition
       // directive. Older replies, and the on-device provider (which appends),
       // still need a rollback first.
-      if (hasLaterMessages || usesAndroidOfflineProvider) {
+      if (hasLaterMessages || local) {
         await rust_api.rollbackToMessage(
           conversationId: conversationId,
           messageId: assistantMessageId,
@@ -693,18 +759,20 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       _cancelExistingSubscription();
-      startStreaming();
+      startStreaming(local: local, agent: agent);
 
       if (usesAndroidOfflineProvider) {
         await _generateOfflineAssistant(
           conversationId,
           avoidRepeat: rejectedReply,
+          agent: agent,
         );
         return;
       }
 
       final stream = rust_api.regenerateResponse(
         runtimeContext: runtimeContext,
+        persona: currentPersona,
         conversationId: conversationId,
         providerId: _selectedProviderId,
         model: _selectedModel,
@@ -764,6 +832,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     final wasStreaming = _isStreaming;
     final previous = _currentConversationId;
     _generationWasCancelled = true;
+    _cancelAgent();
     _cancelExistingSubscription();
     if (wasStreaming && previous != null) {
       unawaited(_cancelBackend(previous, usesAndroidOfflineProvider));
@@ -783,7 +852,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void startStreaming() {
+  void startStreaming({bool? local, CompanionAgentPlan? agent}) {
     // Any pending conversation read belongs to the previous turn and must not
     // clear the stream that is about to start.
     _loadToken++;
@@ -793,6 +862,8 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
         .where((message) => message.role == MessageRole.assistant)
         .map((message) => message.id)
         .toSet();
+    _streamUsesLocalModel = local ?? (selectedProvider?.isLocal == true);
+    _streamAgentModel = agent?.model;
     _isStreaming = true;
     _resetStreamText();
     _errorMessage = null;
@@ -810,7 +881,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     _streamFlushTimer = Timer(_streamFlushInterval, () {
       _streamFlushTimer = null;
       if (!_isStreaming) return;
-      notifyListeners();
+      _streamUpdates.value++;
     });
   }
 
@@ -821,15 +892,16 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
 
   void appendStreamingContent(String delta) {
     if (delta.isEmpty) return;
+    if (_streamingBuffer.isEmpty) {
+      _streamingBuffer.write(_currentStreamingContent);
+    }
     _streamingBuffer.write(delta);
     _streamingTextDirty = true;
     _scheduleStreamFlush();
   }
 
   void _replaceStreamingContent(String content) {
-    _streamingBuffer
-      ..clear()
-      ..write(content);
+    _streamingBuffer.clear();
     _currentStreamingContent = content;
     _streamingTextDirty = false;
     _scheduleStreamFlush();
@@ -873,6 +945,20 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
 
   void endStreaming() {
     _isStreaming = false;
+    _streamAgentModel = null;
+    _agentProgress.value = null;
+    // Release delta chunks even when recovery retains the materialized text.
+    if (_streamingTextDirty) {
+      _currentStreamingContent = _streamingBuffer.toString();
+    }
+    if (_thinkingTextDirty) {
+      _currentThinkingContent = _thinkingBuffer.toString();
+    }
+    _streamingTextDirty = false;
+    _thinkingTextDirty = false;
+    _streamingBuffer.clear();
+    _thinkingBuffer.clear();
+    _assistantIdsAtStreamStart = const {};
     _streamFlushTimer?.cancel();
     _streamFlushTimer = null;
     _regeneratingMessageId = null;
@@ -952,7 +1038,11 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
 
   // Keep the stream bubble visible until persistence has been read. Apply the
   // saved reply and end streaming in one notification, so no frame loses text.
-  Future<void> _finishStream(String conversationId, int streamToken) async {
+  Future<void> _finishStream(
+    String conversationId,
+    int streamToken, {
+    bool summarize = true,
+  }) async {
     final loadToken = ++_loadToken;
     final previousAssistantIds = _assistantIdsAtStreamStart;
     Conversation? conversation;
@@ -968,10 +1058,9 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
 
-    final replies = conversation?.messages
+    final last = conversation?.messages.reversed
         .where((message) => message.role != MessageRole.system)
-        .toList();
-    final last = replies == null || replies.isEmpty ? null : replies.last;
+        .firstOrNull;
     final hasNewReply =
         last != null &&
         last.role == MessageRole.assistant &&
@@ -982,7 +1071,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
       _resetStreamText();
       if (_errorMessage == null && !_generationWasCancelled) {
         _completedResponseRevision++;
-        _checkAndTriggerMemorySummarize(conversationId);
+        if (summarize) _checkAndTriggerMemorySummarize(conversationId);
       }
       unawaited(refreshConversationList());
     } else {
@@ -1095,18 +1184,19 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     var line = fallback;
     try {
       final local = OfflineLlmService.instance;
+      final useLocal = await _useLocalForTurn();
+      if (!current()) throw const FormatException('Stale opening');
       if (provider != null &&
-          (provider.isLocal ? local.modelReady : provider.isConfigured)) {
+          (useLocal ? local.modelReady : provider.isConfigured)) {
         final prompt = await rust_api.companionPrompt(
           conversationId: _currentConversationId,
-          persona:
-              _currentCharacter?.buildSystemPrompt() ?? defaultCompanionPrompt,
-          occasion: '$occasion\n$runtimeContext',
+          persona: currentPersona,
+          occasion: occasion,
           language: language,
         );
         if (!current()) throw const FormatException('Stale opening');
         final String draftText;
-        if (provider.isLocal) {
+        if (useLocal) {
           await _stoppingDraft;
           if (!current() || local.generating) {
             throw const FormatException('Opening superseded');
@@ -1193,7 +1283,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<void> sendMessage(String content) async {
+  Future<void> sendMessage(String content, {bool spoken = false}) async {
     if (content.trim().isEmpty || _isStreaming || _preparingSend || _disposed) {
       return;
     }
@@ -1205,12 +1295,21 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     _regeneratingMessageId = null;
     _errorMessage = null;
     _lastFailedContent = null;
+    var local = false;
+    final agent = CompanionAgentPlan.fromUser(content);
     try {
       cancelOpeningDraft();
       await _stoppingDraft;
       await _questionWrite;
       if (_disposed || selectionToken != _selectionToken) return;
-      if (!await _ensureSelectedProviderReady()) return;
+      local = agent != null || await _useLocalForTurn();
+      if (_disposed || selectionToken != _selectionToken) return;
+      if (local
+          ? agent == null && !await _localModelReady()
+          : !await _ensureSelectedProviderReady()) {
+        return;
+      }
+      local = local || selectedProvider?.isLocal == true;
       if (_disposed || selectionToken != _selectionToken) return;
       final id = await _ensureConversation(selectionToken);
       if (id == null || _disposed || selectionToken != _selectionToken) return;
@@ -1255,8 +1354,9 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
             '${_currentCharacter?.setting ?? ''} ${_currentCharacter?.description ?? ''}',
       ),
     );
-    startStreaming();
+    startStreaming(local: local, agent: agent);
     final streamToken = _streamToken;
+    final model = responseModel;
 
     _messages = List.from(_messages)
       ..add(
@@ -1264,7 +1364,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
           id: '',
           role: MessageRole.user,
           content: content,
-          model: _selectedModel,
+          model: model,
           timestamp: DateTime.now().millisecondsSinceEpoch,
           messageType: MessageType.say,
         ),
@@ -1276,18 +1376,24 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
         final saved = await rust_api.addUserMessage(
           conversationId: conversationId,
           content: content,
-          model: _selectedModel,
+          model: model,
         );
         if (streamToken != _streamToken || _disposed) return;
         if (!saved) {
           throw StateError(AppStrings.current.saveUserMessageFailed);
         }
-        await _generateOfflineAssistant(conversationId);
+        await _generateOfflineAssistant(
+          conversationId,
+          agent: agent,
+          spoken: spoken,
+        );
         return;
       }
 
       final stream = rust_api.sendMessage(
-        runtimeContext: runtimeContext,
+        runtimeContext: _turnContext(spoken: spoken),
+        persona: currentPersona,
+        spoken: spoken,
         conversationId: conversationId,
         content: content,
         providerId: _selectedProviderId,
@@ -1305,6 +1411,16 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
       _errorMessage = e.toString();
       notifyListeners();
     }
+  }
+
+  Future<bool> _localModelReady() async {
+    final selection = _selectionToken;
+    final local = OfflineLlmService.instance;
+    await local.initialize();
+    if (_disposed || selection != _selectionToken) return false;
+    if (local.modelReady) return true;
+    setError(AppStrings.current.qwenModelMissingHint);
+    return false;
   }
 
   Future<bool> _ensureSelectedProviderReady() async {
@@ -1342,43 +1458,110 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     return false;
   }
 
+  Future<List<String>> recallMemories(String query) async {
+    final id = _currentConversationId;
+    if (id == null || query.trim().isEmpty) return const [];
+    final results = await rust_api.searchMemories(
+      conversationId: id,
+      query: query,
+      topK: BigInt.from(3),
+    );
+    return results.map((item) => item.summary).toList(growable: false);
+  }
+
+  void _cancelAgent() {
+    final cancellation = _agentCancellation;
+    if (cancellation == null) return;
+    _agentCancellation = null;
+    cancellation.add(null);
+    unawaited(cancellation.close());
+  }
+
   Future<void> _generateOfflineAssistant(
     String conversationId, {
     String? avoidRepeat,
+    CompanionAgentPlan? agent,
+    bool spoken = false,
   }) async {
     final streamToken = _streamToken;
-    final model = _selectedModel;
+    final model = agent?.model ?? ProviderProfile.androidOffline.chatModel;
     bool isCurrent() =>
         !_disposed &&
         streamToken == _streamToken &&
         _currentConversationId == conversationId;
     try {
-      final query = _messages
-          .where((m) => m.role == MessageRole.user)
-          .lastOrNull
-          ?.content;
-      final memories = query == null
-          ? const <MemorySearchResult>[]
-          : await rust_api.searchMemories(
-              conversationId: conversationId,
-              query: query,
-              topK: BigInt.from(3),
-            );
-      if (!isCurrent()) return;
-      final prompt = buildOfflinePrompt(
-        _messages,
-        runtimeContext: runtimeContext,
-        avoidRepeat: avoidRepeat,
-        memories: memories.map((m) => m.summary),
-      );
-      final response = await OfflineLlmService.instance.generate(
-        prompt.messages,
-        maxTokens: prompt.maxOutputTokens,
-        onText: (text) {
-          if (isCurrent()) _applyOfflineStreamingText(text);
-        },
-      );
-      if (!isCurrent() || _generationWasCancelled) return;
+      final local = OfflineLlmService.instance;
+      bool active() => isCurrent() && !_generationWasCancelled;
+      if (!active()) return;
+      final preferLocalModel =
+          agent != null && local.modelReady && await _useLocalForTurn();
+      if (!active()) return;
+      AgentResult? toolResult;
+      if (agent != null) {
+        final cancellation = _agentCancellation =
+            StreamController<void>.broadcast(sync: true);
+        try {
+          toolResult = await agent.execute(
+            disconnected: () => local.deviceDisconnected,
+            infer: preferLocalModel && !local.generating
+                ? (instruction, user) => local.generate([
+                    OfflineChatMessage(role: 'system', content: instruction),
+                    OfflineChatMessage(role: 'user', content: user),
+                  ], maxTokens: 64)
+                : null,
+            isCurrent: active,
+            cancellation: cancellation.stream,
+            onProgress: (progress) => _agentProgress.value = progress,
+          );
+        } finally {
+          if (identical(_agentCancellation, cancellation)) {
+            _agentCancellation = null;
+            unawaited(cancellation.close());
+          }
+        }
+        if (!active() || toolResult == null) return;
+        _agentProgress.value = null;
+      }
+      var response = toolResult?.reply;
+      final evidence = toolResult?.evidence;
+      if (agent == null ||
+          (evidence != null &&
+              evidence.message == null &&
+              preferLocalModel &&
+              local.modelReady)) {
+        final memories = agent == null
+            ? await recallMemories(
+                _messages.reversed
+                        .where((m) => m.role == MessageRole.user)
+                        .firstOrNull
+                        ?.content ??
+                    '',
+              )
+            : const <String>[];
+        if (!active()) return;
+        final prompt = buildOfflinePrompt(
+          _messages,
+          persona: currentPersona,
+          runtimeContext:
+              '${evidence == null ? '' : lookupResultPrompt}${_turnContext(spoken: spoken)}',
+          lookupData: evidence?.data,
+          avoidRepeat: avoidRepeat,
+          memories: memories,
+        );
+        try {
+          final answer = await local.generate(
+            prompt.messages,
+            maxTokens: prompt.maxOutputTokens,
+            onText: (text) {
+              if (active()) _applyOfflineStreamingText(text);
+            },
+          );
+          response = evidence?.withSources(answer) ?? answer;
+        } on Exception {
+          if (response == null || !active()) rethrow;
+        }
+      }
+      if (!active() || response == null) return;
       final saved = await _saveAssistant(
         conversationId: conversationId,
         content: response,
@@ -1388,16 +1571,12 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
         throw StateError(AppStrings.current.saveOfflineReplyFailed);
       }
 
-      if (isCurrent() && !_generationWasCancelled) {
+      if (active()) {
         _applyOfflineStreamingText(response);
         if (!_generationWasCancelled) {
           _emitResponseEvent(const ChatStreamEvent.done());
         }
-        endStreaming();
-        final applied = await loadConversation(conversationId);
-        if (!applied || !isCurrent() || _generationWasCancelled) return;
-        _completedResponseRevision++;
-        await refreshConversationList();
+        await _finishStream(conversationId, streamToken, summarize: false);
       }
     } catch (error) {
       if (error is OfflineGenerationCancelled) {
@@ -1439,6 +1618,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _checkAndTriggerMemorySummarize(String conversationId) async {
+    if (_messages.any((message) => message.model == PhotoDay.model)) return;
     try {
       final shouldSummarize = await rust_api.shouldSummarizeMemory(
         conversationId: conversationId,
@@ -1466,7 +1646,10 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   void setError(String message, {String? failedContent}) {
     _errorMessage = message;
     _isStreaming = false;
+    _streamAgentModel = null;
+    _resetStreamText();
     _regeneratingMessageId = null;
+    _agentProgress.value = null;
     _streamFlushTimer?.cancel();
     _streamFlushTimer = null;
     if (failedContent != null) {
@@ -1482,23 +1665,47 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> retryLastMessage() async {
-    if (_currentConversationId == null || _isStreaming) return;
+    if (_currentConversationId == null ||
+        _isStreaming ||
+        _preparingSend ||
+        _disposed) {
+      return;
+    }
     final conversationId = _currentConversationId!;
+    final selection = _selectionToken;
+    _preparingSend = true;
+    late final bool local;
+    CompanionAgentPlan? agent;
+    try {
+      final request = _messages
+          .where((message) => message.role == MessageRole.user)
+          .lastOrNull;
+      agent = CompanionAgentPlan.fromUser(request?.content ?? '');
+      local = agent != null || await _useLocalForTurn();
+      if (_disposed || selection != _selectionToken) return;
+      if (local && agent == null && !await _localModelReady()) {
+        return;
+      }
+      if (_disposed || selection != _selectionToken) return;
+    } finally {
+      _preparingSend = false;
+    }
 
     _cancelExistingSubscription();
 
     _errorMessage = null;
     _lastFailedContent = null;
-    startStreaming();
+    startStreaming(local: local, agent: agent);
 
     try {
       if (usesAndroidOfflineProvider) {
-        await _generateOfflineAssistant(conversationId);
+        await _generateOfflineAssistant(conversationId, agent: agent);
         return;
       }
 
       final stream = rust_api.regenerateResponse(
         runtimeContext: runtimeContext,
+        persona: currentPersona,
         conversationId: conversationId,
         providerId: _selectedProviderId,
         model: _selectedModel,
@@ -1520,6 +1727,7 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     if (conversationId == null) return;
 
     _generationWasCancelled = true;
+    _cancelAgent();
     try {
       if (usesAndroidOfflineProvider) {
         await OfflineLlmService.instance.stopGeneration();
@@ -1553,6 +1761,8 @@ class ChatState extends ChangeNotifier with WidgetsBindingObserver {
     _streamFlushTimer?.cancel();
     _retryDoneTimer?.cancel();
     unawaited(_responseEvents.close());
+    _streamUpdates.dispose();
+    _agentProgress.dispose();
     super.dispose();
   }
 

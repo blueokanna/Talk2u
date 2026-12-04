@@ -1,7 +1,6 @@
 package com.blue.talk2u
 
 import android.annotation.SuppressLint
-import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -15,6 +14,7 @@ import android.os.Process
 import android.util.Log
 import io.flutter.plugin.common.EventChannel
 import java.io.Closeable
+import java.util.concurrent.Semaphore
 
 /**
  * Capture path built for simultaneous playback and recording.
@@ -28,18 +28,17 @@ import java.io.Closeable
  * rather than assumed; callers use that to decide if full-duplex barge-in is
  * safe.
  */
-class FullDuplexAudioCapture(private val context: Context) : Closeable {
+class FullDuplexAudioCapture : Closeable {
     private companion object {
         const val TAG = "Talk2U/FullDuplex"
         const val SAMPLE_RATE = 16_000
         const val FRAME_MILLIS = 20
     }
 
-    private var record: AudioRecord? = null
+    @Volatile private var record: AudioRecord? = null
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private var gainControl: AutomaticGainControl? = null
-    private var captureThread: Thread? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile private var running = false
     @Volatile private var sink: EventChannel.EventSink? = null
@@ -98,40 +97,30 @@ class FullDuplexAudioCapture(private val context: Context) : Closeable {
             return capabilities()
         }
         if (created.state != AudioRecord.STATE_INITIALIZED) {
+            lastError = "AudioRecord failed to initialize"
             created.release()
-            lastError = "AudioRecord state=${created.state}"
             return capabilities()
         }
         record = created
-        attachEffects(created.audioSessionId)
-        created.startRecording()
-        if (created.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-            lastError = "AudioRecord did not enter the recording state"
+        try {
+            attachEffects(created.audioSessionId)
+            created.startRecording()
+            check(created.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                "AudioRecord did not enter the recording state"
+            }
+        } catch (error: Exception) {
+            lastError = error.message ?: error.javaClass.simpleName
             releaseResources()
             return capabilities()
         }
         running = true
-        captureThread = Thread({ drain(frameSamples) }, "talk2u-full-duplex-capture").apply {
-            priority = Thread.MAX_PRIORITY
-            start()
-        }
+        Thread({ drain(created, frameSamples) }, "talk2u-full-duplex-capture").start()
         return capabilities()
     }
 
     @Synchronized
     fun stop() {
-        if (!running) {
-            releaseResources()
-            return
-        }
         running = false
-        // Stop the recorder first: it unblocks the pending read on the capture
-        // thread so the join below cannot stall the platform thread.
-        record?.let { active ->
-            runCatching { if (active.recordingState == AudioRecord.RECORDSTATE_RECORDING) active.stop() }
-        }
-        captureThread?.let { thread -> runCatching { thread.join(500) } }
-        captureThread = null
         releaseResources()
     }
 
@@ -173,42 +162,46 @@ class FullDuplexAudioCapture(private val context: Context) : Closeable {
         )
     }
 
-    private fun drain(frameSamples: Int) {
-        Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+    private fun drain(active: AudioRecord, frameSamples: Int) {
+        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
         val buffer = ShortArray(frameSamples)
-        val bytes = ByteArray(frameSamples * 2)
-        while (running) {
-            val active = record ?: break
-            val read = try {
-                active.read(buffer, 0, frameSamples)
-            } catch (error: Throwable) {
-                lastError = error.message ?: error.javaClass.simpleName
-                break
-            }
-            if (read <= 0) {
-                if (read == AudioRecord.ERROR_INVALID_OPERATION || read == AudioRecord.ERROR_DEAD_OBJECT) {
-                    lastError = "AudioRecord read error $read"
-                    break
+        val pendingFrames = Semaphore(25)
+        var framesUntilConfigurationCheck = 0
+        try {
+            while (running && record === active) {
+                val read = active.read(buffer, 0, frameSamples)
+                check(read > 0) { "AudioRecord read failed ($read)" }
+                if (Build.VERSION.SDK_INT >= 29 && framesUntilConfigurationCheck-- <= 0) {
+                    framesUntilConfigurationCheck = 1000 / FRAME_MILLIS
+                    check(active.activeRecordingConfiguration?.isClientSilenced != true) {
+                        "Android silenced the microphone input"
+                    }
                 }
-                continue
+                val target = sink ?: continue
+                check(pendingFrames.tryAcquire()) { "Audio frame delivery stalled" }
+                val payload = ByteArray(read * 2)
+                for (index in 0 until read) {
+                    val sample = buffer[index].toInt()
+                    payload[index * 2] = sample.toByte()
+                    payload[index * 2 + 1] = (sample shr 8).toByte()
+                }
+                mainHandler.post {
+                    try {
+                        if (running && record === active && sink === target) {
+                            runCatching { target.success(payload) }
+                        }
+                    } finally {
+                        pendingFrames.release()
+                    }
+                }
             }
-            for (index in 0 until read) {
-                val sample = buffer[index].toInt()
-                bytes[index * 2] = (sample and 0xFF).toByte()
-                bytes[index * 2 + 1] = ((sample shr 8) and 0xFF).toByte()
-            }
-            if (sink == null) continue
-            val payload = bytes.copyOf(read * 2)
-            // Platform-channel replies are main-thread-only: calling success()
-            // from this capture thread aborts the process with "Methods marked
-            // with @UiThread must be executed on the main thread". Frames are
-            // posted in arrival order and never dropped, because the recognizer
-            // needs every sample; one 20 ms frame is 640 bytes, so even a long
-            // main-thread stall cannot grow the queue into a memory problem.
+        } catch (error: Exception) {
             mainHandler.post {
-                if (!running) return@post
-                val target = sink ?: return@post
-                runCatching { target.success(payload) }
+                if (!running || record !== active) return@post
+                val message = error.message ?: error.javaClass.simpleName
+                lastError = message
+                stop()
+                runCatching { sink?.error("microphone_capture_failed", message, null) }
             }
         }
     }
@@ -223,11 +216,12 @@ class FullDuplexAudioCapture(private val context: Context) : Closeable {
         aecEnabled = false
         nsEnabled = false
         agcEnabled = false
-        record?.let { active ->
+        val active = record
+        record = null
+        active?.let {
             runCatching { if (active.recordingState == AudioRecord.RECORDSTATE_RECORDING) active.stop() }
             runCatching { active.release() }
         }
-        record = null
     }
 
     override fun close() {

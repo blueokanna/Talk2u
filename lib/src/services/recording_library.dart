@@ -77,8 +77,18 @@ class RecordingLibrary {
     throw const FormatException('Recording is unavailable');
   }
 
-  Future<void> openMusic(String query) =>
-      _channel.invokeMethod('openMusic', {'query': query});
+  Future<void> openMusic(String query) {
+    final request = recordingQuery(query);
+    final artist = artistKey(request.artist) == 'theweeknd'
+        ? 'The Weeknd'
+        : request.artist;
+    return _channel.invokeMethod('openMusic', {
+      'query': '${request.title} $artist'.trim(),
+      'title': request.title,
+      'artist': artist,
+    });
+  }
+
   Future<void> openTrack(Uri store) =>
       _channel.invokeMethod('openTrack', {'url': store.toString()});
 

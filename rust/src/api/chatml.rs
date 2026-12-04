@@ -136,28 +136,50 @@ pub(crate) fn render(messages: &[ChatMlMessage]) -> Result<String, String> {
         return Err("cannot render an empty conversation".to_string());
     }
     let mut prompt = String::with_capacity(256);
-    for message in messages {
+    // Qwen3's chat template places system instructions in one leading turn.
+    let mut system = messages
+        .iter()
+        .filter(|message| message.role == Role::System);
+    if let Some(first) = system.next() {
+        prompt.push_str(IM_START);
+        prompt.push_str(Role::System.as_str());
+        prompt.push('\n');
+        prompt.push_str(&first.content);
+        check_size(&prompt)?;
+        for message in system {
+            prompt.push_str("\n\n");
+            prompt.push_str(&message.content);
+            check_size(&prompt)?;
+        }
+        prompt.push_str(IM_END);
+        prompt.push('\n');
+    }
+    for message in messages
+        .iter()
+        .filter(|message| message.role != Role::System)
+    {
         prompt.push_str(IM_START);
         prompt.push_str(message.role.as_str());
         prompt.push('\n');
         prompt.push_str(&message.content);
         prompt.push_str(IM_END);
         prompt.push('\n');
-        if prompt.len() > MAX_PROMPT_BYTES {
-            return Err(format!(
-                "prompt exceeds the {MAX_PROMPT_BYTES} byte budget; shorten the conversation"
-            ));
-        }
+        check_size(&prompt)?;
     }
     prompt.push_str(IM_START);
     prompt.push_str(Role::Assistant.as_str());
     prompt.push('\n');
+    check_size(&prompt)?;
+    Ok(prompt)
+}
+
+fn check_size(prompt: &str) -> Result<(), String> {
     if prompt.len() > MAX_PROMPT_BYTES {
         return Err(format!(
             "prompt exceeds the {MAX_PROMPT_BYTES} byte budget; shorten the conversation"
         ));
     }
-    Ok(prompt)
+    Ok(())
 }
 
 /// Convenience entry point for the JNI bridge: JSON in, prompt out.
@@ -236,6 +258,25 @@ mod tests {
                 "<|im_start|>user\n在吗？<|im_end|>\n",
                 "<|im_start|>assistant\n我在。<|im_end|>\n",
                 "<|im_start|>user\n今天有点累。<|im_end|>\n",
+                "<|im_start|>assistant\n",
+            )
+        );
+    }
+
+    #[test]
+    fn merges_persona_and_turn_instructions_before_dialogue() {
+        let prompt = from_json(&json(&[
+            ("system", "You are Mira."),
+            ("system", "Speak naturally."),
+            ("user", "Are you there?"),
+            ("system", "Keep this reply short."),
+        ]))
+        .unwrap();
+        assert_eq!(
+            prompt,
+            concat!(
+                "<|im_start|>system\nYou are Mira.\n\nSpeak naturally.\n\nKeep this reply short.<|im_end|>\n",
+                "<|im_start|>user\nAre you there?<|im_end|>\n",
                 "<|im_start|>assistant\n",
             )
         );

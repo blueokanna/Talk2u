@@ -209,7 +209,8 @@ impl ConversationStore {
         id: &str,
         update: impl FnOnce(&mut Conversation) -> Result<T, ChatError>,
     ) -> Result<T, ChatError> {
-        self.update_with_snapshot(id, update).map(|(_, result)| result)
+        self.update_with_snapshot(id, update)
+            .map(|(_, result)| result)
     }
 
     fn update_with_snapshot<T>(
@@ -542,10 +543,6 @@ impl ConversationStore {
         hits
     }
 }
-
-#[cfg(test)]
-#[path = "../../../build/perf-104/store_workload.rs"]
-mod perf_workload;
 
 #[cfg(test)]
 mod tests {
